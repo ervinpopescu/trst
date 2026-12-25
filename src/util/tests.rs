@@ -438,42 +438,14 @@ fn test_autocomplete_remote_path_no_match() {
 }
 
 #[cfg(unix)]
-fn executable_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
-    let path = dir.join(name);
-    let mut staged = tempfile::NamedTempFile::new_in(dir).unwrap();
-    std::io::Write::write_all(&mut staged, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
-    staged
-        .as_file()
-        .set_permissions(std::fs::Permissions::from_mode(0o755))
-        .unwrap();
-    staged.persist(&path).unwrap();
-    path
+fn mock_ssh_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock-ssh")
 }
 
 #[cfg(unix)]
 #[test]
 fn remote_directory_listing_parses_output_and_uses_argv_terminator() {
-    let dir = tempfile::tempdir().unwrap();
-    let command_log = dir.path().join("command.txt");
-    let ssh = executable_script(
-        dir.path(),
-        "ssh-success",
-        &format!(
-            r#"
-if [ "$#" -ne 7 ] || [ "$1" != "-o" ] || [ "$2" != "BatchMode=yes" ] ||
-   [ "$3" != "-o" ] || [ "$4" != "ConnectTimeout=2" ] ||
-   [ "$5" != "--" ] || [ "$6" != "remote.example" ]; then
-    echo "unexpected arguments: $*" >&2
-    exit 9
-fi
-printf '%s' "$7" > '{}'
-printf '/srv/alpha/\n\n/srv/beta\n'
-"#,
-            command_log.display()
-        ),
-    );
+    let ssh = mock_ssh_path();
 
     let listed = list_remote_dirs_with_program(
         &ssh,
@@ -483,44 +455,41 @@ printf '/srv/alpha/\n\n/srv/beta\n'
     )
     .unwrap();
 
-    assert_eq!(listed, ["/srv/alpha", "/srv/beta"]);
     assert_eq!(
-        std::fs::read_to_string(command_log).unwrap(),
-        "find '/srv/it'\\''s here/' -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort"
+        listed,
+        [
+            "find '/srv/it'\\''s here/' -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort",
+            "/srv/alpha",
+            "/srv/beta",
+        ]
     );
 }
 
 #[cfg(unix)]
 #[test]
 fn remote_directory_listing_reports_stderr_exit_status_and_spawn_failures() {
-    let dir = tempfile::tempdir().unwrap();
-    let stderr = executable_script(
-        dir.path(),
-        "ssh-stderr",
-        "echo 'Permission denied (publickey).' >&2; exit 255",
-    );
+    let ssh = mock_ssh_path();
     assert_eq!(
         list_remote_dirs_with_program(
-            &stderr,
-            "remote.example",
+            &ssh,
+            "stderr.example",
             "/srv/",
             std::time::Duration::from_secs(1)
         ),
         Err("Permission denied (publickey).".into())
     );
 
-    let silent = executable_script(dir.path(), "ssh-silent", "exit 7");
     assert_eq!(
         list_remote_dirs_with_program(
-            &silent,
-            "remote.example",
+            &ssh,
+            "silent.example",
             "/srv/",
             std::time::Duration::from_secs(1)
         ),
         Err("ssh exited with status 7".into())
     );
 
-    let missing = dir.path().join("does-not-exist");
+    let missing = ssh.with_file_name("does-not-exist");
     let error = list_remote_dirs_with_program(
         &missing,
         "remote.example",
@@ -534,13 +503,12 @@ fn remote_directory_listing_reports_stderr_exit_status_and_spawn_failures() {
 #[cfg(unix)]
 #[test]
 fn remote_directory_listing_honors_timeout() {
-    let dir = tempfile::tempdir().unwrap();
-    let slow = executable_script(dir.path(), "ssh-slow", "exec sleep 1");
+    let ssh = mock_ssh_path();
 
     assert_eq!(
         list_remote_dirs_with_program(
-            &slow,
-            "remote.example",
+            &ssh,
+            "slow.example",
             "/srv/",
             std::time::Duration::from_millis(10)
         ),
