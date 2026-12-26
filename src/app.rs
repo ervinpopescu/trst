@@ -90,11 +90,11 @@ pub enum Modal {
     /// Prompt for destination directory when adding a torrent.
     AddLocation { url: String, location: String },
     /// Prompt for moving/changing the location of existing torrent(s).
-    ChangeLocation(String),
+    ChangeLocation { location: String, ids: Vec<i64> },
     /// Filter input modal for searching or filtering torrents.
     Filter,
-    /// Action confirmation modal.
-    Confirm(Confirm),
+    /// Action confirmation modal with the targeted torrent IDs captured when opened.
+    Confirm { kind: Confirm, ids: Vec<i64> },
     /// Authentication modal when Transmission returns HTTP 401.
     Auth {
         username: String,
@@ -204,6 +204,8 @@ pub struct App {
     pub label_editing: bool,
     /// Text buffer for editing comma-separated labels.
     pub label_input: String,
+    /// Torrent IDs captured when label editing begins.
+    pub label_target_ids: Vec<i64>,
 
     /// Active modal dialog overlay, if any.
     pub modal: Option<Modal>,
@@ -291,6 +293,7 @@ impl App {
             sort_ascending: true,
             label_editing: false,
             label_input: String::new(),
+            label_target_ids: Vec::new(),
             modal: None,
             filter_input: String::new(),
             filtered_indices: Vec::new(),

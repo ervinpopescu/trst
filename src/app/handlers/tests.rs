@@ -136,7 +136,10 @@ fn test_handle_change_location_transitions() {
     );
 
     // State 1: Enter ChangeLocation modal
-    app.modal = Some(Modal::ChangeLocation(String::new()));
+    app.modal = Some(Modal::ChangeLocation {
+        location: String::new(),
+        ids: vec![1],
+    });
 
     // Type "/new_path"
     for c in "/new_path".chars() {
@@ -149,7 +152,7 @@ fn test_handle_change_location_transitions() {
     }
 
     match &app.modal {
-        Some(Modal::ChangeLocation(s)) => assert_eq!(s, "/new_path"),
+        Some(Modal::ChangeLocation { location: s, .. }) => assert_eq!(s, "/new_path"),
         _ => panic!("Expected ChangeLocation"),
     }
 
@@ -193,7 +196,7 @@ fn test_handle_torrent_list_key_change_location() {
     app.handle_torrent_list_key(key);
 
     match &app.modal {
-        Some(Modal::ChangeLocation(loc)) => assert_eq!(loc, "/default/path"),
+        Some(Modal::ChangeLocation { location: loc, .. }) => assert_eq!(loc, "/default/path"),
         _ => panic!("Expected ChangeLocation modal with prefilled path"),
     }
 }
@@ -382,7 +385,13 @@ fn test_handle_torrent_list_key_remove_opens_modal() {
     }];
     app.rebuild_filter();
     app.handle_torrent_list_key(make_key(KeyCode::Char('d'), KeyModifiers::NONE));
-    assert!(matches!(app.modal, Some(Modal::Confirm(Confirm::Remove))));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::Confirm {
+            kind: Confirm::Remove,
+            ref ids,
+        }) if ids == &[1]
+    ));
 }
 
 #[test]
@@ -400,7 +409,10 @@ fn test_handle_torrent_list_key_delete_opens_modal() {
     app.handle_torrent_list_key(make_key(KeyCode::Char('D'), KeyModifiers::SHIFT));
     assert!(matches!(
         app.modal,
-        Some(Modal::Confirm(Confirm::DeleteFiles))
+        Some(Modal::Confirm {
+            kind: Confirm::DeleteFiles,
+            ref ids,
+        }) if ids == &[1]
     ));
 }
 
@@ -497,7 +509,10 @@ fn test_handle_torrent_list_key_confirm_remove_yes_clears_modal() {
         ..Default::default()
     }];
     app.rebuild_filter();
-    app.modal = Some(Modal::Confirm(Confirm::Remove));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::Remove,
+        ids: vec![1],
+    });
     app.handle_torrent_list_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
 }
@@ -514,7 +529,10 @@ fn test_handle_torrent_list_key_confirm_remove_n_clears_modal() {
         ..Default::default()
     }];
     app.rebuild_filter();
-    app.modal = Some(Modal::Confirm(Confirm::Remove));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::Remove,
+        ids: vec![1],
+    });
     app.handle_torrent_list_key(make_key(KeyCode::Char('n'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
 }
@@ -715,7 +733,10 @@ fn test_handle_files_key_delete_opens_confirm() {
     app.handle_files_key(make_key(KeyCode::Char('D'), KeyModifiers::SHIFT));
     assert!(matches!(
         app.modal,
-        Some(Modal::Confirm(Confirm::DeleteFileFromDisk))
+        Some(Modal::Confirm {
+            kind: Confirm::DeleteFileFromDisk,
+            ..
+        })
     ));
 }
 
@@ -727,7 +748,10 @@ fn test_handle_files_key_confirm_delete_n_cancels() {
         Config::default(),
     );
     app.view = View::Files;
-    app.modal = Some(Modal::Confirm(Confirm::DeleteFileFromDisk));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::DeleteFileFromDisk,
+        ids: Vec::new(),
+    });
     app.handle_files_key(make_key(KeyCode::Char('n'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
 }
@@ -740,7 +764,10 @@ fn test_handle_files_key_confirm_delete_y_clears_modal() {
         Config::default(),
     );
     app.view = View::Files;
-    app.modal = Some(Modal::Confirm(Confirm::DeleteFileFromDisk));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::DeleteFileFromDisk,
+        ids: Vec::new(),
+    });
     app.handle_files_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
 }
@@ -1253,6 +1280,7 @@ fn test_handle_label_input_sets_error_on_dummy() {
         Config::default(),
     );
     torrent_in_list(&mut app);
+    app.label_target_ids = vec![1];
     app.label_input = "tag".into();
     app.handle_label_input();
     assert!(app.last_error.is_some());
@@ -1333,7 +1361,10 @@ fn test_tab_completes_change_location_modal() {
         Config::default(),
     );
     let prefix = format!("{}/comp", dir.path().to_str().unwrap());
-    app.modal = Some(Modal::ChangeLocation(prefix));
+    app.modal = Some(Modal::ChangeLocation {
+        location: prefix,
+        ids: vec![1],
+    });
 
     app.handle_add_input(KeyEvent {
         code: KeyCode::Tab,
@@ -1343,7 +1374,7 @@ fn test_tab_completes_change_location_modal() {
     });
 
     match &app.modal {
-        Some(Modal::ChangeLocation(s)) => {
+        Some(Modal::ChangeLocation { location: s, .. }) => {
             assert!(
                 s.contains("completed_dir"),
                 "Tab should complete to the directory"
@@ -1596,7 +1627,10 @@ fn add_and_change_location_submit_trimmed_modal_values() {
             ..Default::default()
         }],
     );
-    app.modal = Some(Modal::ChangeLocation(" /archive ".into()));
+    app.modal = Some(Modal::ChangeLocation {
+        location: " /archive ".into(),
+        ids: vec![4],
+    });
     app.handle_add_input(make_key(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(
         server.request().arguments(),
@@ -1619,6 +1653,7 @@ fn label_submission_normalizes_values_then_refreshes_torrents() {
         }],
     );
     app.label_editing = true;
+    app.label_target_ids = vec![6];
     app.label_input = " linux, , iso ".into();
 
     app.handle_label_input();
@@ -1702,11 +1737,14 @@ fn add_input_edits_each_text_modal_and_ignores_unrelated_keys() {
     app.handle_add_input(make_key(KeyCode::Backspace, KeyModifiers::NONE));
     assert!(matches!(app.modal, Some(Modal::AddUrl(ref value)) if value == "a"));
 
-    app.modal = Some(Modal::ChangeLocation("/downloads/x".into()));
+    app.modal = Some(Modal::ChangeLocation {
+        location: "/downloads/x".into(),
+        ids: vec![1],
+    });
     app.handle_add_input(make_key(KeyCode::Backspace, KeyModifiers::NONE));
     assert!(matches!(
         app.modal,
-        Some(Modal::ChangeLocation(ref value)) if value == "/downloads/"
+        Some(Modal::ChangeLocation { ref location, .. }) if location == "/downloads/"
     ));
 
     app.modal = Some(Modal::Filter);
@@ -1736,4 +1774,157 @@ fn file_reannounce_errors_are_visible_to_the_user() {
         Some("HTTP 503 Service Unavailable")
     );
     assert_eq!(server.request().arguments()["ids"], serde_json::json!([44]));
+}
+
+#[test]
+fn confirm_remove_keeps_target_id_when_refresh_removes_or_reorders_torrent() {
+    let server = ScriptedServer::start(vec![success(serde_json::json!({}))]);
+    let mut app = app_for_server(&server);
+    set_torrents(
+        &mut app,
+        vec![
+            Torrent {
+                id: 10,
+                name: "alpha".into(),
+                ..Default::default()
+            },
+            Torrent {
+                id: 20,
+                name: "beta".into(),
+                ..Default::default()
+            },
+        ],
+    );
+    app.cursor = 0;
+
+    // User opens remove confirmation while cursor points at torrent 10.
+    app.handle_torrent_list_key(make_key(KeyCode::Char('d'), KeyModifiers::NONE));
+
+    // A background refresh removes torrent 10, shifting torrent 20 into row 0.
+    set_torrents(
+        &mut app,
+        vec![Torrent {
+            id: 20,
+            name: "beta".into(),
+            ..Default::default()
+        }],
+    );
+
+    app.handle_torrent_list_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
+    let req = server.request();
+    assert_eq!(req.method(), "torrent-remove");
+    assert_eq!(req.arguments()["ids"], serde_json::json!([10]));
+    assert_eq!(
+        req.arguments()["delete-local-data"],
+        serde_json::json!(false)
+    );
+}
+
+#[test]
+fn confirm_delete_files_keeps_target_id_when_refresh_reorders_list() {
+    let server = ScriptedServer::start(vec![success(serde_json::json!({}))]);
+    let mut app = app_for_server(&server);
+    set_torrents(
+        &mut app,
+        vec![
+            Torrent {
+                id: 10,
+                name: "alpha".into(),
+                ..Default::default()
+            },
+            Torrent {
+                id: 20,
+                name: "beta".into(),
+                ..Default::default()
+            },
+        ],
+    );
+    app.cursor = 0;
+
+    app.handle_torrent_list_key(make_key(KeyCode::Char('D'), KeyModifiers::SHIFT));
+
+    // Refresh puts torrent 20 at row 0.
+    set_torrents(
+        &mut app,
+        vec![
+            Torrent {
+                id: 20,
+                name: "beta".into(),
+                ..Default::default()
+            },
+            Torrent {
+                id: 10,
+                name: "alpha".into(),
+                ..Default::default()
+            },
+        ],
+    );
+
+    app.handle_torrent_list_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
+    let req = server.request();
+    assert_eq!(req.method(), "torrent-remove");
+    assert_eq!(req.arguments()["ids"], serde_json::json!([10]));
+    assert_eq!(
+        req.arguments()["delete-local-data"],
+        serde_json::json!(true)
+    );
+}
+
+#[test]
+fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
+    let server = ScriptedServer::start(vec![
+        success(serde_json::json!({})),
+        success(serde_json::json!({})),
+        success(serde_json::json!({"torrents": []})),
+    ]);
+    let mut app = app_for_server(&server);
+    set_torrents(
+        &mut app,
+        vec![
+            Torrent {
+                id: 10,
+                name: "alpha".into(),
+                download_dir: "/old".into(),
+                ..Default::default()
+            },
+            Torrent {
+                id: 20,
+                name: "beta".into(),
+                download_dir: "/other".into(),
+                ..Default::default()
+            },
+        ],
+    );
+    app.cursor = 0;
+
+    // Open change-location modal targeting torrent 10.
+    app.handle_torrent_list_key(make_key(KeyCode::Char('m'), KeyModifiers::NONE));
+    set_torrents(
+        &mut app,
+        vec![Torrent {
+            id: 20,
+            name: "beta".into(),
+            ..Default::default()
+        }],
+    );
+    app.handle_add_input(make_key(KeyCode::Enter, KeyModifiers::NONE));
+    let loc_req = server.request();
+    assert_eq!(loc_req.method(), "torrent-set-location");
+    assert_eq!(loc_req.arguments()["ids"], serde_json::json!([10]));
+
+    // Open label editor targeting torrent 20, then replace list with torrent 30.
+    app.cursor = 0;
+    app.handle_torrent_list_key(make_key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+    set_torrents(
+        &mut app,
+        vec![Torrent {
+            id: 30,
+            name: "gamma".into(),
+            ..Default::default()
+        }],
+    );
+    app.handle_label_input();
+    let lbl_req = server.request();
+    assert_eq!(lbl_req.method(), "torrent-set");
+    assert_eq!(lbl_req.arguments()["ids"], serde_json::json!([20]));
 }

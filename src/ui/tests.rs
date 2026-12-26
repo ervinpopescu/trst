@@ -133,7 +133,10 @@ fn test_draw_status_bar_with_stats_and_error() {
 #[test]
 fn test_draw_modal_confirm_remove() {
     let mut app = make_app();
-    app.modal = Some(Modal::Confirm(Confirm::Remove));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::Remove,
+        ids: vec![1],
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
 }
@@ -141,7 +144,10 @@ fn test_draw_modal_confirm_remove() {
 #[test]
 fn test_draw_modal_confirm_delete_files() {
     let mut app = make_app();
-    app.modal = Some(Modal::Confirm(Confirm::DeleteFiles));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::DeleteFiles,
+        ids: vec![1],
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
 }
@@ -149,7 +155,10 @@ fn test_draw_modal_confirm_delete_files() {
 #[test]
 fn test_draw_modal_confirm_delete_file_from_disk() {
     let mut app = make_app();
-    app.modal = Some(Modal::Confirm(Confirm::DeleteFileFromDisk));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::DeleteFileFromDisk,
+        ids: Vec::new(),
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
 }
@@ -202,7 +211,10 @@ fn test_draw_modal_add_location_with_completions() {
 #[test]
 fn test_draw_modal_change_location() {
     let mut app = make_app();
-    app.modal = Some(Modal::ChangeLocation("/tmp/new".into()));
+    app.modal = Some(Modal::ChangeLocation {
+        location: "/tmp/new".into(),
+        ids: vec![1],
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
 }

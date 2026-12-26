@@ -79,7 +79,7 @@ impl AppHandlers for App {
             }
             Some(Modal::AddUrl(_))
             | Some(Modal::AddLocation { .. })
-            | Some(Modal::ChangeLocation(_)) => {
+            | Some(Modal::ChangeLocation { .. }) => {
                 self.handle_add_input(key);
                 return;
             }
@@ -92,6 +92,7 @@ impl AppHandlers for App {
                 KeyCode::Esc => {
                     self.label_editing = false;
                     self.label_input.clear();
+                    self.label_target_ids.clear();
                 }
                 KeyCode::Backspace => {
                     self.label_input.pop();
@@ -109,13 +110,18 @@ impl AppHandlers for App {
                 self.handle_filter_input(key);
                 return;
             }
-            Some(Modal::Confirm(confirm @ (Confirm::Remove | Confirm::DeleteFiles))) => {
+            Some(Modal::Confirm {
+                kind: confirm @ (Confirm::Remove | Confirm::DeleteFiles),
+                ids,
+            }) => {
                 let confirm = *confirm;
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        let ids = self.target_ids();
+                        let ids = ids.clone();
                         let delete = matches!(confirm, Confirm::DeleteFiles);
-                        if let Err(e) = self.client.remove(&ids, delete) {
+                        if !ids.is_empty()
+                            && let Err(e) = self.client.remove(&ids, delete)
+                        {
                             self.set_error(e);
                         }
                         self.selected.clear();
@@ -222,26 +228,37 @@ impl AppHandlers for App {
                 self.selected.clear();
             }
         } else if b.remove.matches(code, mods) {
-            if !self.target_ids().is_empty() {
-                self.modal = Some(Modal::Confirm(Confirm::Remove));
+            let ids = self.target_ids();
+            if !ids.is_empty() {
+                self.modal = Some(Modal::Confirm {
+                    kind: Confirm::Remove,
+                    ids,
+                });
             }
         } else if b.delete.matches(code, mods) {
-            if !self.target_ids().is_empty() {
-                self.modal = Some(Modal::Confirm(Confirm::DeleteFiles));
+            let ids = self.target_ids();
+            if !ids.is_empty() {
+                self.modal = Some(Modal::Confirm {
+                    kind: Confirm::DeleteFiles,
+                    ids,
+                });
             }
         } else if b.add.matches(code, mods) {
             self.modal = Some(Modal::AddUrl(String::new()));
         } else if b.change_location.matches(code, mods) {
-            if !self.target_ids().is_empty() {
+            let ids = self.target_ids();
+            if !ids.is_empty() {
                 // If only one torrent is selected, pre-fill its current location.
                 let mut initial_loc = String::new();
-                let ids = self.target_ids();
                 if ids.len() == 1
                     && let Some(t) = self.torrents.iter().find(|t| t.id == ids[0])
                 {
                     initial_loc = t.download_dir.clone();
                 }
-                self.modal = Some(Modal::ChangeLocation(initial_loc));
+                self.modal = Some(Modal::ChangeLocation {
+                    location: initial_loc,
+                    ids,
+                });
             }
         } else if b.reannounce.matches(code, mods) {
             let ids = self.target_ids();
@@ -299,6 +316,7 @@ impl AppHandlers for App {
             let visible = self.filtered_torrents();
             if let Some(t) = visible.get(self.cursor) {
                 self.label_input = t.labels.join(", ");
+                self.label_target_ids = self.target_ids();
                 self.label_editing = true;
             }
         } else if b.sequential.matches(code, mods) {
@@ -378,10 +396,9 @@ impl AppHandlers for App {
                     }
                     self.modal = None;
                 }
-                Some(Modal::ChangeLocation(location)) => {
+                Some(Modal::ChangeLocation { location, ids }) => {
                     let location = location.trim().to_string();
-                    if !location.is_empty() {
-                        let ids = self.target_ids();
+                    if !location.is_empty() && !ids.is_empty() {
                         // we move the files by default when changing location from UI
                         if let Err(e) = self.client.set_location(&ids, &location, true) {
                             self.set_error(e);
@@ -404,7 +421,9 @@ impl AppHandlers for App {
                 }) => {
                     location.pop();
                 }
-                Some(Modal::ChangeLocation(ref mut location)) => {
+                Some(Modal::ChangeLocation {
+                    ref mut location, ..
+                }) => {
                     location.pop();
                 }
                 _ => {}
@@ -418,7 +437,9 @@ impl AppHandlers for App {
                 }) => {
                     location.push(c);
                 }
-                Some(Modal::ChangeLocation(ref mut location)) => {
+                Some(Modal::ChangeLocation {
+                    ref mut location, ..
+                }) => {
                     location.push(c);
                 }
                 _ => {}
@@ -428,11 +449,11 @@ impl AppHandlers for App {
                 // complete_location (which needs &mut self) without a borrow conflict.
                 let location_completion: Option<String> = if matches!(
                     self.modal,
-                    Some(Modal::AddLocation { .. }) | Some(Modal::ChangeLocation(_))
+                    Some(Modal::AddLocation { .. }) | Some(Modal::ChangeLocation { .. })
                 ) {
                     let current = match &self.modal {
                         Some(Modal::AddLocation { location, .. })
-                        | Some(Modal::ChangeLocation(location)) => location.clone(),
+                        | Some(Modal::ChangeLocation { location, .. }) => location.clone(),
                         _ => unreachable!(),
                     };
                     self.complete_location(&current)
@@ -449,7 +470,9 @@ impl AppHandlers for App {
                     Some(Modal::AddLocation {
                         ref mut location, ..
                     })
-                    | Some(Modal::ChangeLocation(ref mut location)) => {
+                    | Some(Modal::ChangeLocation {
+                        ref mut location, ..
+                    }) => {
                         if let Some(completed) = location_completion {
                             *location = completed;
                         }
@@ -556,7 +579,7 @@ impl AppHandlers for App {
     }
 
     fn handle_label_input(&mut self) {
-        let ids = self.target_ids();
+        let ids = std::mem::take(&mut self.label_target_ids);
         if !ids.is_empty() {
             let labels: Vec<String> = self
                 .label_input
@@ -577,7 +600,10 @@ impl AppHandlers for App {
     fn handle_files_key(&mut self, key: KeyEvent) {
         if matches!(
             self.modal,
-            Some(Modal::Confirm(Confirm::DeleteFileFromDisk))
+            Some(Modal::Confirm {
+                kind: Confirm::DeleteFileFromDisk,
+                ..
+            })
         ) {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -643,7 +669,10 @@ impl AppHandlers for App {
         } else if b.toggle_wanted.matches(code, mods) {
             self.toggle_file_wanted();
         } else if b.delete.matches(code, mods) {
-            self.modal = Some(Modal::Confirm(Confirm::DeleteFileFromDisk));
+            self.modal = Some(Modal::Confirm {
+                kind: Confirm::DeleteFileFromDisk,
+                ids: Vec::new(),
+            });
         } else if b.reannounce.matches(code, mods)
             && let Some(t) = &self.detail_torrent
             && let Err(e) = self.client.reannounce(&[t.id])

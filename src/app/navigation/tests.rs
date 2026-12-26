@@ -124,6 +124,7 @@ fn test_target_ids_from_labels() {
 
     // Edit labels trigger
     app.label_input = "foo, bar, baz".into();
+    app.label_target_ids = vec![10];
     app.label_editing = true;
 
     // Actually submit the labels
