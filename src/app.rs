@@ -10,6 +10,7 @@ pub use handlers::AppHandlers;
 pub use navigation::AppNavigation;
 pub use refresh::AppRefresh;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -193,6 +194,8 @@ pub struct App {
     pub torrents: Vec<Torrent>,
     /// Cursor index in the filtered torrent list.
     pub cursor: usize,
+    /// First visible row index in the torrent list viewport.
+    pub list_scroll: Cell<usize>,
     /// Set of selected indices in the filtered torrent list for multi-torrent operations.
     pub selected: BTreeSet<usize>,
     /// Active column used for sorting the torrent list.
@@ -288,6 +291,7 @@ impl App {
             help: None,
             torrents: Vec::new(),
             cursor: 0,
+            list_scroll: Cell::new(0),
             selected: BTreeSet::new(),
             sort_column: SortColumn::Queue,
             sort_ascending: true,
