@@ -189,6 +189,7 @@ fn test_adjust_file_priority_sets_error_on_dummy() {
     );
     app.detail_torrent = Some(Torrent {
         id: 1,
+        hash_string: "a".repeat(40),
         file_stats: vec![FileStats {
             wanted: true,
             priority: 0,
@@ -331,7 +332,7 @@ fn adjust_file_priority_sends_selected_transitions_and_refreshes_detail() {
     let server = ScriptedServer::start(vec![
         success(serde_json::json!({})),
         success(serde_json::json!({"torrents": [{
-            "id": 17,
+            "id": 17, "hashString": "a".repeat(40),
             "fileStats": [
                 {"wanted": true, "priority": 0},
                 {"wanted": false, "priority": 0}
@@ -339,13 +340,14 @@ fn adjust_file_priority_sends_selected_transitions_and_refreshes_detail() {
         }]})),
         success(serde_json::json!({})),
         success(serde_json::json!({"torrents": [{
-            "id": 17,
+            "id": 17, "hashString": "a".repeat(40),
             "fileStats": [{"wanted": true, "priority": -1}]
         }]})),
     ]);
     let mut app = app_for_server(&server);
     app.detail_torrent = Some(Torrent {
         id: 17,
+        hash_string: "a".repeat(40),
         file_stats: vec![
             FileStats {
                 wanted: true,
@@ -369,7 +371,7 @@ fn adjust_file_priority_sends_selected_transitions_and_refreshes_detail() {
     assert_eq!(
         mutation.arguments(),
         &serde_json::json!({
-            "ids": [17],
+            "ids": ["a".repeat(40)],
             "priority-normal": [0],
             "files-wanted": [0],
             "files-unwanted": [1]
@@ -377,7 +379,10 @@ fn adjust_file_priority_sends_selected_transitions_and_refreshes_detail() {
     );
     let refresh = server.request();
     assert_eq!(refresh.method(), "torrent-get");
-    assert_eq!(refresh.arguments()["ids"], serde_json::json!([17]));
+    assert_eq!(
+        refresh.arguments()["ids"],
+        serde_json::json!(["a".repeat(40)])
+    );
     assert!(app.file_selected.is_empty());
     assert!(!app.detail_torrent.as_ref().unwrap().file_stats[1].wanted);
 
@@ -386,7 +391,7 @@ fn adjust_file_priority_sends_selected_transitions_and_refreshes_detail() {
     assert_eq!(
         server.request().arguments(),
         &serde_json::json!({
-            "ids": [17],
+            "ids": ["a".repeat(40)],
             "priority-low": [0],
             "files-wanted": [0]
         })
@@ -407,6 +412,7 @@ fn toggle_file_wanted_sends_inverse_states_for_selected_files() {
     let mut app = app_for_server(&server);
     app.detail_torrent = Some(Torrent {
         id: 21,
+        hash_string: "a".repeat(40),
         file_stats: vec![
             FileStats {
                 wanted: true,
@@ -428,7 +434,7 @@ fn toggle_file_wanted_sends_inverse_states_for_selected_files() {
     assert_eq!(
         server.request().arguments(),
         &serde_json::json!({
-            "ids": [21],
+            "ids": ["a".repeat(40)],
             "priority-normal": [1],
             "files-wanted": [1],
             "files-unwanted": [0]
@@ -447,6 +453,7 @@ fn toggle_file_wanted_preserves_selection_when_rpc_fails() {
     let mut app = app_for_server(&server);
     app.detail_torrent = Some(Torrent {
         id: 21,
+        hash_string: "a".repeat(40),
         file_stats: vec![FileStats {
             wanted: true,
             priority: 0,
@@ -862,4 +869,49 @@ fn location_completion_falls_back_to_distinct_known_torrent_directories() {
         remote.complete_location("/known/ar"),
         Some("/known/archive/".into())
     );
+}
+
+#[test]
+fn file_changes_target_the_hash_when_restart_reuses_the_id() {
+    use crate::test_support::{HASH_A, restarted_daemon};
+    for (key, code) in [
+        ("files-unwanted", KeyCode::Char('x')),
+        ("priority-high", KeyCode::Char('+')),
+    ] {
+        let server = restarted_daemon("/a", "/b");
+        let mut app = app_for_server(&server);
+        // The client is already on sid-2, but the open detail is from before the restart.
+        app.client.session_stats().unwrap();
+        app.detail_torrent = Some(Torrent {
+            id: 7,
+            hash_string: HASH_A.into(),
+            file_stats: vec![FileStats {
+                wanted: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        app.handle_files_key(make_key(code, KeyModifiers::NONE));
+
+        assert!(app.last_error.is_none(), "{:?}", app.last_error);
+        let set = server
+            .received()
+            .into_iter()
+            .find(|r| r.method() == "torrent-set")
+            .unwrap();
+        assert_eq!(set.arguments()["ids"], serde_json::json!([HASH_A]));
+        assert_eq!(set.arguments()[key], serde_json::json!([0]));
+
+        // Without a hash there is nothing safe to send.
+        app.detail_torrent.as_mut().unwrap().hash_string.clear();
+        app.handle_files_key(make_key(code, KeyModifiers::NONE));
+        assert!(app.last_error.is_some());
+        assert!(
+            server
+                .received()
+                .iter()
+                .all(|r| r.method() != "torrent-set")
+        );
+    }
 }

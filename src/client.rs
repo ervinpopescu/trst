@@ -315,21 +315,33 @@ impl TransmissionClient {
         self.rpc_typed_with_epoch("torrent-get", Some(args))
     }
 
-    /// Fetches a single torrent by ID with the requested JSON-RPC fields.
-    pub fn get_torrent(&self, id: i64, fields: &[&str]) -> Result<Option<Torrent>, String> {
-        let args = json!({ "ids": [id], "fields": fields });
+    /// Fetches a single torrent by stable `hashString` with the requested JSON-RPC fields.
+    pub fn get_torrent_by_hash(
+        &self,
+        hash: &str,
+        fields: &[&str],
+    ) -> Result<Option<Torrent>, String> {
+        let args = json!({ "ids": [hash], "fields": fields });
         let (parsed, _epoch): (TorrentsArgs, u64) =
             self.rpc_typed_with_epoch("torrent-get", Some(args))?;
         Ok(parsed.torrents.into_iter().next())
     }
 
-    fn refs_all_hashes(refs: &[TorrentRef]) -> bool {
-        refs.iter().all(|r| matches!(r, TorrentRef::Hash(_)))
-    }
-
-    fn torrent_action(&self, method: &str, ids: &[i64]) -> Result<(), String> {
-        let args = json!({ "ids": ids });
-        self.rpc_with_session_guard(method, Some(args), false, None)?;
+    /// Sends a mutation for `refs`. Hashes are stable, so they may replay on a new session.
+    /// Numeric IDs are reused after a daemon restart: they need the session epoch of the
+    /// list that they came from, and are refused without it.
+    fn mutate_refs(
+        &self,
+        method: &str,
+        refs: &[TorrentRef],
+        args: Value,
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        let all_hashes = refs.iter().all(|r| matches!(r, TorrentRef::Hash(_)));
+        if !all_hashes && expected_epoch.is_none() {
+            return Err("refusing numeric torrent ID without a session check".into());
+        }
+        self.rpc_with_session_guard(method, Some(args), all_hashes, expected_epoch)?;
         Ok(())
     }
 
@@ -339,20 +351,7 @@ impl TransmissionClient {
         refs: &[TorrentRef],
         expected_epoch: Option<u64>,
     ) -> Result<(), String> {
-        let all_hashes = Self::refs_all_hashes(refs);
-        let args = json!({ "ids": refs });
-        self.rpc_with_session_guard(
-            method,
-            Some(args),
-            all_hashes,
-            (!all_hashes).then_some(expected_epoch).flatten(),
-        )?;
-        Ok(())
-    }
-
-    /// Starts downloading/seeding for the specified torrent IDs.
-    pub fn start(&self, ids: &[i64]) -> Result<(), String> {
-        self.torrent_action("torrent-start", ids)
+        self.mutate_refs(method, refs, json!({ "ids": refs }), expected_epoch)
     }
 
     /// Starts downloading/seeding for the specified torrent refs.
@@ -364,11 +363,6 @@ impl TransmissionClient {
         self.torrent_action_refs("torrent-start", refs, expected_epoch)
     }
 
-    /// Stops downloading/seeding for the specified torrent IDs.
-    pub fn stop(&self, ids: &[i64]) -> Result<(), String> {
-        self.torrent_action("torrent-stop", ids)
-    }
-
     /// Stops downloading/seeding for the specified torrent refs.
     pub fn stop_refs(
         &self,
@@ -376,12 +370,6 @@ impl TransmissionClient {
         expected_epoch: Option<u64>,
     ) -> Result<(), String> {
         self.torrent_action_refs("torrent-stop", refs, expected_epoch)
-    }
-
-    /// Triggers local piece verification for the specified torrent IDs.
-    #[cfg(test)]
-    pub fn verify(&self, ids: &[i64]) -> Result<(), String> {
-        self.torrent_action("torrent-verify", ids)
     }
 
     /// Triggers local piece verification for the specified torrent refs.
@@ -393,12 +381,6 @@ impl TransmissionClient {
         self.torrent_action_refs("torrent-verify", refs, expected_epoch)
     }
 
-    /// Re-announces the specified torrent IDs to trackers.
-    #[cfg(test)]
-    pub fn reannounce(&self, ids: &[i64]) -> Result<(), String> {
-        self.torrent_action("torrent-reannounce", ids)
-    }
-
     /// Re-announces the specified torrent refs to trackers.
     pub fn reannounce_refs(
         &self,
@@ -408,29 +390,13 @@ impl TransmissionClient {
         self.torrent_action_refs("torrent-reannounce", refs, expected_epoch)
     }
 
-    /// Removes the specified torrent IDs, optionally deleting downloaded data files from disk.
-    pub fn remove(&self, ids: &[i64], delete_local: bool) -> Result<(), String> {
-        let args = json!({
-            "ids": ids,
-            "delete-local-data": delete_local,
-        });
-        self.rpc_with_session_guard("torrent-remove", Some(args), false, None)?;
-        Ok(())
-    }
-
     /// Removes the specified torrents by stable `TorrentRef` (hash when known).
     pub fn remove_refs(&self, refs: &[TorrentRef], delete_local: bool) -> Result<(), String> {
         let args = json!({
             "ids": refs,
             "delete-local-data": delete_local,
         });
-        self.rpc_with_session_guard(
-            "torrent-remove",
-            Some(args),
-            Self::refs_all_hashes(refs),
-            None,
-        )?;
-        Ok(())
+        self.mutate_refs("torrent-remove", refs, args, None)
     }
 
     /// Adds a torrent by magnet link, HTTP URL, or remote file path.
@@ -461,10 +427,10 @@ impl TransmissionClient {
         Ok(())
     }
 
-    /// Sets file priority levels and wanted/unwanted flags for files inside a torrent.
-    pub fn set_file_priorities(
+    /// Sets file priority levels and wanted/unwanted flags for files using stable `TorrentRef`s.
+    pub fn set_file_priorities_refs(
         &self,
-        torrent_id: i64,
+        refs: &[TorrentRef],
         priorities: &[(usize, FilePriority)],
     ) -> Result<(), String> {
         let mut high = vec![];
@@ -493,7 +459,7 @@ impl TransmissionClient {
             }
         }
 
-        let mut args = json!({ "ids": [torrent_id] });
+        let mut args = json!({ "ids": refs });
         let obj = args.as_object_mut().unwrap();
         if !high.is_empty() {
             obj.insert("priority-high".into(), json!(high));
@@ -511,18 +477,7 @@ impl TransmissionClient {
             obj.insert("files-unwanted".into(), json!(unwanted));
         }
 
-        self.rpc_with_session_guard("torrent-set", Some(args), false, None)?;
-        Ok(())
-    }
-
-    /// Enables or disables sequential download mode for the specified torrent IDs.
-    pub fn set_sequential(&self, ids: &[i64], sequential: bool) -> Result<(), String> {
-        let args = json!({
-            "ids": ids,
-            "sequential_download": sequential,
-        });
-        self.rpc_with_session_guard("torrent-set", Some(args), false, None)?;
-        Ok(())
+        self.mutate_refs("torrent-set", refs, args, None)
     }
 
     /// Enables or disables sequential download mode for the specified torrent refs.
@@ -532,24 +487,11 @@ impl TransmissionClient {
         sequential: bool,
         expected_epoch: Option<u64>,
     ) -> Result<(), String> {
-        let all_hashes = Self::refs_all_hashes(refs);
         let args = json!({
             "ids": refs,
             "sequential_download": sequential,
         });
-        self.rpc_with_session_guard(
-            "torrent-set",
-            Some(args),
-            all_hashes,
-            (!all_hashes).then_some(expected_epoch).flatten(),
-        )?;
-        Ok(())
-    }
-
-    /// Moves torrents up, down, to top, or to bottom in Transmission's download queue.
-    #[cfg(test)]
-    pub fn queue_move(&self, method: &str, ids: &[i64]) -> Result<(), String> {
-        self.torrent_action(method, ids)
+        self.mutate_refs("torrent-set", refs, args, expected_epoch)
     }
 
     /// Moves torrent refs up, down, to top, or to bottom in Transmission's download queue.
@@ -562,37 +504,10 @@ impl TransmissionClient {
         self.torrent_action_refs(method, refs, expected_epoch)
     }
 
-    /// Sets labels on the specified torrent IDs.
-    pub fn set_labels(&self, ids: &[i64], labels: &[String]) -> Result<(), String> {
-        let args = serde_json::json!({ "ids": ids, "labels": labels });
-        self.rpc_with_session_guard("torrent-set", Some(args), false, None)?;
-        Ok(())
-    }
-
     /// Sets labels on the specified torrents by stable `TorrentRef` (hash when known).
     pub fn set_labels_refs(&self, refs: &[TorrentRef], labels: &[String]) -> Result<(), String> {
         let args = serde_json::json!({ "ids": refs, "labels": labels });
-        self.rpc_with_session_guard("torrent-set", Some(args), Self::refs_all_hashes(refs), None)?;
-        Ok(())
-    }
-
-    /// Changes the storage location for torrents, optionally moving downloaded files.
-    pub fn set_location(
-        &self,
-        ids: &[i64],
-        location: &str,
-        move_files: bool,
-    ) -> Result<(), String> {
-        let args = json!({
-            "ids": ids,
-            "location": location,
-            "move": move_files,
-        });
-        // The spec documents the method name as `torrent_set_location` (with underscores),
-        // but other methods use hyphens. Both are usually supported, but we'll use hyphens
-        // to match the others. If it fails, we'll try underscores.
-        self.rpc_with_session_guard("torrent-set-location", Some(args), false, None)?;
-        Ok(())
+        self.mutate_refs("torrent-set", refs, args, None)
     }
 
     /// Changes the storage location for torrents by stable `TorrentRef` (hash when known).
@@ -607,13 +522,7 @@ impl TransmissionClient {
             "location": location,
             "move": move_files,
         });
-        self.rpc_with_session_guard(
-            "torrent-set-location",
-            Some(args),
-            Self::refs_all_hashes(refs),
-            None,
-        )?;
-        Ok(())
+        self.mutate_refs("torrent-set-location", refs, args, None)
     }
 
     /// Fetches global session transfer statistics (download/upload speed, torrent counts).

@@ -196,6 +196,52 @@ fn replace_torrent_list(app: &mut App, mut list: Vec<Torrent>, allow_id_fallback
     restore_selection_and_cursor(app, selected_keys, cursor_key, allow_id_fallback);
 }
 
+/// `hashString` of the open detail torrent; a numeric ID is not safe across daemon restarts.
+fn open_detail_hash(app: &App) -> Option<String> {
+    app.detail_torrent
+        .as_ref()
+        .map(|t| t.hash_string.clone())
+        .filter(|hash| !hash.is_empty())
+}
+
+/// Applies a detail response for `hash`, unless another torrent was opened meanwhile.
+fn apply_detail(app: &mut App, hash: &str, result: Result<Option<Torrent>, String>) {
+    app.dirty = true;
+    match result {
+        Err(e) => {
+            if is_auth_error(&e) {
+                app.pending_credentials_save = None;
+            }
+            app.set_error(e);
+        }
+        Ok(_)
+            if app
+                .detail_torrent
+                .as_ref()
+                .is_none_or(|t| t.hash_string != hash) => {}
+        Ok(Some(t)) => {
+            app.detail_torrent = Some(t);
+            app.clamp_file_cursor();
+        }
+        Ok(None) => {
+            app.detail_torrent = None;
+            app.file_cursor = 0;
+            app.file_selected.clear();
+            app.view = View::TorrentList;
+            // An open prompt would act on the next torrent that the user opens.
+            if matches!(
+                app.modal,
+                Some(Modal::Confirm {
+                    kind: Confirm::DeleteFileFromDisk,
+                    ..
+                })
+            ) {
+                app.modal = None;
+            }
+        }
+    }
+}
+
 /// Trait for background data fetching and state synchronization with the Transmission daemon.
 pub trait AppRefresh {
     /// Synchronously fetches and updates the list of torrents.
@@ -248,27 +294,13 @@ impl AppRefresh for App {
     }
 
     fn refresh_detail(&mut self) {
-        let Some(tid) = self.detail_torrent.as_ref().map(|t| t.id) else {
+        let Some(hash) = open_detail_hash(self) else {
             return;
         };
-        match self.client.get_torrent(tid, TORRENT_DETAIL_FIELDS) {
-            Ok(Some(t)) => {
-                self.detail_torrent = Some(t);
-                self.clamp_file_cursor();
-            }
-            Ok(None) => {
-                self.detail_torrent = None;
-                self.file_cursor = 0;
-                self.file_selected.clear();
-                self.view = View::TorrentList;
-            }
-            Err(e) => {
-                if is_auth_error(&e) {
-                    self.pending_credentials_save = None;
-                }
-                self.set_error(e);
-            }
-        }
+        let result = self
+            .client
+            .get_torrent_by_hash(&hash, TORRENT_DETAIL_FIELDS);
+        apply_detail(self, &hash, result);
     }
 
     /// Spawn a background thread to refresh data for the current tick.
@@ -283,7 +315,7 @@ impl AppRefresh for App {
         let client = Arc::clone(&self.client);
         let tx = self.refresh_tx.clone();
         let view = self.view;
-        let detail_id = self.detail_torrent.as_ref().map(|t| t.id);
+        let detail_hash = open_detail_hash(self);
         let free_tick = self.free_space_tick;
         let default_dir = self.default_download_dir.clone();
         let need_dir = default_dir.is_none();
@@ -320,9 +352,12 @@ impl AppRefresh for App {
                     );
                 }
                 View::Files | View::Details => {
-                    if let Some(id) = detail_id {
-                        let r = client.get_torrent(id, TORRENT_DETAIL_FIELDS);
-                        let _ = tx.send(RefreshMsg::Detail(Box::new(r)));
+                    if let Some(hash) = detail_hash {
+                        let r = client.get_torrent_by_hash(&hash, TORRENT_DETAIL_FIELDS);
+                        let _ = tx.send(RefreshMsg::Detail {
+                            hash,
+                            result: Box::new(r),
+                        });
                     }
                 }
             }
@@ -424,25 +459,7 @@ impl AppRefresh for App {
                         self.dirty = true;
                     }
                 },
-                RefreshMsg::Detail(result) => match *result {
-                    Ok(Some(t)) => {
-                        self.detail_torrent = Some(t);
-                        self.clamp_file_cursor();
-                        self.dirty = true;
-                    }
-                    Ok(None) => {
-                        self.detail_torrent = None;
-                        self.view = View::TorrentList;
-                        self.dirty = true;
-                    }
-                    Err(e) => {
-                        if is_auth_error(&e) {
-                            self.pending_credentials_save = None;
-                        }
-                        self.set_error(e);
-                        self.dirty = true;
-                    }
-                },
+                RefreshMsg::Detail { hash, result } => apply_detail(self, &hash, *result),
                 RefreshMsg::EventSnapshot(result) => {
                     self.event_snapshot_in_flight = false;
                     match result {
@@ -456,16 +473,16 @@ impl AppRefresh for App {
                     }
                 }
                 RefreshMsg::ActionComplete {
-                    torrent_id,
+                    hash,
                     kind: _,
                     result,
                 } => match result {
                     Ok(progress) => {
-                        self.event_scheduler.complete(torrent_id, true, progress);
+                        self.event_scheduler.complete(&hash, true, progress);
                         self.start_ready_event_actions();
                     }
                     Err(failure) => {
-                        self.event_scheduler.fail(torrent_id, failure);
+                        self.event_scheduler.fail(&hash, failure);
                     }
                 },
                 RefreshMsg::Stats {
