@@ -227,6 +227,11 @@ pub fn execute_compiled_actions_resumable(
             });
         }
     };
+    // Templates use the current ID, but the name that the rule matched: a later name is unchecked.
+    let vars = Torrent {
+        id: detail.id,
+        ..torrent.clone()
+    };
     let mut current_dir = progress
         .current_dir
         .take()
@@ -283,7 +288,7 @@ pub fn execute_compiled_actions_resumable(
                 })
             }
             CompiledAction::SetLocation { path } => {
-                let path = substitute_torrent_vars(path, &detail, &current_dir);
+                let path = substitute_torrent_vars(path, &vars, &current_dir);
                 backend.set_location(hash, &path).map(|()| {
                     current_dir = path;
                 })
@@ -291,7 +296,7 @@ pub fn execute_compiled_actions_resumable(
             CompiledAction::Execute { command, args } => {
                 let args = args
                     .iter()
-                    .map(|arg| substitute_torrent_vars(arg, &detail, &current_dir))
+                    .map(|arg| substitute_torrent_vars(arg, &vars, &current_dir))
                     .collect::<Vec<_>>();
                 backend.run_command(command, &args)
             }

@@ -1327,19 +1327,25 @@ fn scheduler_keeps_torrents_with_same_numeric_id_apart() {
 }
 
 #[test]
-fn execute_uses_the_current_id_and_hash_after_restart() {
+fn execute_uses_the_current_id_but_the_name_that_the_rule_matched() {
     use crate::test_support::HASH_A;
     let backend = FakeActionBackend {
-        detail: Mutex::new(Some(torrent_with_hash(99, HASH_A, 6, 1.0))),
+        detail: Mutex::new(Some(Torrent {
+            name: "renamed; not checked by the rule".into(),
+            ..torrent_with_hash(99, HASH_A, 6, 1.0)
+        })),
         ..Default::default()
     };
     let actions = [CompiledAction::Execute {
         command: "notify".into(),
-        args: vec!["{id}".into(), "{hash}".into()],
+        args: vec!["{id}".into(), "{hash}".into(), "{name}".into()],
     }];
 
     // The batch was made when A still had ID 7.
     execute_compiled_actions(&backend, &torrent_with_hash(7, HASH_A, 6, 1.0), &actions).unwrap();
 
-    assert_eq!(backend.calls()[1], format!("command:notify:99,{HASH_A}"));
+    assert_eq!(
+        backend.calls()[1],
+        format!("command:notify:99,{HASH_A},torrent-7")
+    );
 }
