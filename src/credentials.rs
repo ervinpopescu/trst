@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::test_support::keyring;
 use std::sync::mpsc;
 use std::time::Duration;
 

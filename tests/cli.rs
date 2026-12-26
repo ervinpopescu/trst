@@ -1,8 +1,17 @@
 use std::process::Command;
 
+/// Runs the real program with an empty user profile and an unreachable keyring service.
+/// Do not test commands here that store or delete credentials: only D-Bus is blocked, not the
+/// other keyring backends. Test them in `src/cli/tests.rs`, where the keyring is a fake.
 fn trst(args: &[&str]) -> std::process::Output {
+    let profile = tempfile::tempdir().expect("temporary user profile");
     Command::new(env!("CARGO_BIN_EXE_trst"))
         .args(args)
+        .env("HOME", profile.path())
+        .env("XDG_CONFIG_HOME", profile.path().join("config"))
+        .env("XDG_DATA_HOME", profile.path().join("data"))
+        .env("XDG_CACHE_HOME", profile.path().join("cache"))
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .output()
         .expect("run trst binary")
 }
@@ -46,66 +55,6 @@ fn missing_credential_value_reports_actionable_error() {
             "args: {option}: {stderr}"
         );
     }
-}
-
-#[test]
-fn clear_auth_persists_removal_of_configured_credentials() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_dir = dir.path().join("trst");
-    std::fs::create_dir_all(&config_dir).unwrap();
-    let config_path = config_dir.join("config.toml");
-    std::fs::write(
-        &config_path,
-        "[connection]\nusername = \"alice\"\npassword = \"secret\"\n",
-    )
-    .unwrap();
-
-    let output = Command::new(env!("CARGO_BIN_EXE_trst"))
-        .args([
-            "--clear-auth",
-            "--url",
-            "http://localhost:9091/transmission/rpc",
-        ])
-        .env("XDG_CONFIG_HOME", dir.path())
-        .output()
-        .expect("run trst clear-auth command");
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let config: toml::Value =
-        toml::from_str(&std::fs::read_to_string(config_path).unwrap()).unwrap();
-    let connection = config.get("connection").unwrap();
-    assert!(connection.get("username").is_none());
-    assert!(connection.get("password").is_none());
-}
-
-#[test]
-fn clear_auth_propagates_config_save_failure() {
-    let dir = tempfile::tempdir().unwrap();
-    // Config::load sees a missing config below this path, but cannot create the
-    // parent directory because it is a regular file. --clear-auth must surface
-    // the subsequent config save error rather than reporting success.
-    std::fs::write(dir.path().join("trst"), "not a directory").unwrap();
-
-    let output = Command::new(env!("CARGO_BIN_EXE_trst"))
-        .args([
-            "--clear-auth",
-            "--url",
-            "http://localhost:9091/transmission/rpc",
-        ])
-        .env("XDG_CONFIG_HOME", dir.path())
-        .output()
-        .expect("run trst clear-auth command");
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Not a directory"),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[test]

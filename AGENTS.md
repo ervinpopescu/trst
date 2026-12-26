@@ -6,7 +6,8 @@
 
 | File | Role |
 |------|------|
-| `src/main.rs` | Argument parsing, config loading, client construction, App launch |
+| `src/main.rs` | Calls `trst::cli::run()` |
+| `src/cli.rs` | Argument parsing, config loading, client construction, App launch |
 | `src/app.rs` | `App` struct definition, entrypoint, and central state machine |
 | `src/app/` | Domain-specific operations refactored into traits (actions, filter, handlers, navigation, refresh) |
 | `src/client.rs` | `TransmissionClient`: thin wrapper around the Transmission RPC over HTTP |
@@ -33,6 +34,8 @@ cargo clippy        # lint
 ```
 
 Tests live alongside source in `#[cfg(test)]` modules. The `tempfile` crate is available for filesystem tests.
+
+Tests must not touch the real user profile or keyring. In unit tests, `test_support::dirs` and `test_support::keyring` replace the `dirs` and `keyring` crates: add the `#[cfg(test)] use` line to each new module that uses one of them. In `tests/cli.rs`, start the program only with the `trst()` helper.
 
 ## Dependencies
 

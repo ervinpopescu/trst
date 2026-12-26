@@ -231,3 +231,62 @@ pub fn restarted_daemon(dir_a: &str, dir_b: &str) -> ScriptedServer {
         success(serde_json::json!({ "torrents": torrents }))
     })
 }
+
+/// Replaces the `dirs` crate in unit tests: each test thread has its own empty user profile.
+pub mod dirs {
+    use std::path::PathBuf;
+
+    thread_local! {
+        static PROFILE: tempfile::TempDir = tempfile::tempdir().expect("temporary user profile");
+    }
+
+    pub fn config_dir() -> Option<PathBuf> {
+        Some(PROFILE.with(|dir| dir.path().join("config")))
+    }
+
+    #[cfg(feature = "rsync")]
+    pub fn config_local_dir() -> Option<PathBuf> {
+        config_dir()
+    }
+
+    #[cfg(feature = "rsync")]
+    pub fn data_local_dir() -> Option<PathBuf> {
+        Some(PROFILE.with(|dir| dir.path().join("data")))
+    }
+}
+
+/// Replaces the `keyring` crate in unit tests: entries stay in the memory of this process.
+pub mod keyring {
+    pub use ::keyring::Error;
+    #[cfg(target_os = "linux")]
+    pub use ::keyring::{keyutils_persistent, set_default_credential_builder};
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    static ENTRIES: LazyLock<Mutex<HashMap<(String, String), String>>> =
+        LazyLock::new(Mutex::default);
+
+    pub struct Entry((String, String));
+
+    impl Entry {
+        pub fn new(service: &str, user: &str) -> Result<Self, Error> {
+            Ok(Self((service.into(), user.into())))
+        }
+
+        pub fn set_password(&self, password: &str) -> Result<(), Error> {
+            let mut entries = ENTRIES.lock().unwrap();
+            entries.insert(self.0.clone(), password.into());
+            Ok(())
+        }
+
+        pub fn get_password(&self) -> Result<String, Error> {
+            let entries = ENTRIES.lock().unwrap();
+            entries.get(&self.0).cloned().ok_or(Error::NoEntry)
+        }
+
+        pub fn delete_credential(&self) -> Result<(), Error> {
+            let mut entries = ENTRIES.lock().unwrap();
+            entries.remove(&self.0).map(|_| ()).ok_or(Error::NoEntry)
+        }
+    }
+}
