@@ -178,6 +178,7 @@ fn test_handle_torrent_list_key_change_location() {
 
     app.torrents.push(crate::protocol::Torrent {
         id: 1,
+        hash_string: "1111111111111111111111111111111111111111".into(),
         download_dir: "/default/path".to_string(),
         ..Default::default()
     });
@@ -454,6 +455,7 @@ fn test_handle_torrent_list_key_edit_labels_prefills() {
     );
     app.torrents = vec![Torrent {
         id: 1,
+        hash_string: "1111111111111111111111111111111111111111".into(),
         labels: vec!["foo".into(), "bar".into()],
         ..Default::default()
     }];
@@ -1916,6 +1918,7 @@ fn remove_and_delete_refuse_torrent_with_missing_hash_string() {
 
 #[test]
 fn change_location_prefills_from_single_selected_row() {
+    let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let mut app = App::new(
         TransmissionClient::new("http://dummy", None, None),
         Config::default(),
@@ -1925,12 +1928,14 @@ fn change_location_prefills_from_single_selected_row() {
         vec![
             Torrent {
                 id: 1,
+                hash_string: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
                 name: "a".into(),
                 download_dir: "/first".into(),
                 ..Default::default()
             },
             Torrent {
                 id: 2,
+                hash_string: hash_b.into(),
                 name: "b".into(),
                 download_dir: "/second".into(),
                 ..Default::default()
@@ -1946,8 +1951,39 @@ fn change_location_prefills_from_single_selected_row() {
         Some(Modal::ChangeLocation {
             ref location,
             ref targets,
-        }) if location == "/second" && targets == &[TorrentRef::Id(2)]
+        }) if location == "/second" && targets == &[TorrentRef::Hash(hash_b.into())]
     ));
+}
+
+#[test]
+fn move_and_labels_refuse_torrent_with_missing_hash_string() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    set_torrents(
+        &mut app,
+        vec![Torrent {
+            id: 42,
+            name: "no-hash".into(),
+            ..Default::default()
+        }],
+    );
+
+    app.handle_torrent_list_key(make_key(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.last_error.as_deref(),
+        Some("cannot move torrent: missing hashString")
+    );
+
+    app.last_error = None;
+    app.handle_torrent_list_key(make_key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+    assert!(!app.label_editing);
+    assert_eq!(
+        app.last_error.as_deref(),
+        Some("cannot edit labels: missing hashString")
+    );
 }
 
 #[test]
@@ -1968,6 +2004,9 @@ fn label_editing_esc_clears_captured_targets() {
 
 #[test]
 fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let hash_c = "cccccccccccccccccccccccccccccccccccccccc";
     let server = ScriptedServer::start(vec![
         success(serde_json::json!({})),
         success(serde_json::json!({})),
@@ -1979,12 +2018,14 @@ fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
         vec![
             Torrent {
                 id: 10,
+                hash_string: hash_a.into(),
                 name: "alpha".into(),
                 download_dir: "/old".into(),
                 ..Default::default()
             },
             Torrent {
                 id: 20,
+                hash_string: hash_b.into(),
                 name: "beta".into(),
                 download_dir: "/other".into(),
                 ..Default::default()
@@ -1999,6 +2040,7 @@ fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
         &mut app,
         vec![Torrent {
             id: 20,
+            hash_string: hash_b.into(),
             name: "beta".into(),
             ..Default::default()
         }],
@@ -2006,7 +2048,7 @@ fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
     app.handle_add_input(make_key(KeyCode::Enter, KeyModifiers::NONE));
     let loc_req = server.request();
     assert_eq!(loc_req.method(), "torrent-set-location");
-    assert_eq!(loc_req.arguments()["ids"], serde_json::json!([10]));
+    assert_eq!(loc_req.arguments()["ids"], serde_json::json!([hash_a]));
 
     // Open label editor targeting torrent 20, then replace list with torrent 30.
     app.cursor = 0;
@@ -2015,6 +2057,7 @@ fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
         &mut app,
         vec![Torrent {
             id: 30,
+            hash_string: hash_c.into(),
             name: "gamma".into(),
             ..Default::default()
         }],
@@ -2022,7 +2065,7 @@ fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
     app.handle_label_input();
     let lbl_req = server.request();
     assert_eq!(lbl_req.method(), "torrent-set");
-    assert_eq!(lbl_req.arguments()["ids"], serde_json::json!([20]));
+    assert_eq!(lbl_req.arguments()["ids"], serde_json::json!([hash_b]));
 }
 
 #[test]
@@ -2062,9 +2105,12 @@ fn confirm_delete_uses_hash_across_daemon_restart_with_swapped_ids() {
 
     // Daemon restarts and reassigns numeric IDs: id 1 is now beta (hash_b).
     app.refresh_tx
-        .send(RefreshMsg::TorrentsDelta(
-            app.client.get_torrents_delta(TORRENT_LIST_FIELDS),
-        ))
+        .send(RefreshMsg::TorrentsDelta {
+            result: app
+                .client
+                .get_torrents_delta_with_epoch(TORRENT_LIST_FIELDS),
+            has_trackers: false,
+        })
         .unwrap();
     app.drain_results();
     assert_ne!(

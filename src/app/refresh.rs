@@ -23,11 +23,72 @@ fn persist_pending_credentials(app: &mut App) {
     }
 }
 
-fn visible_torrent_ids(app: &App) -> Vec<i64> {
-    app.filtered_torrents()
+#[derive(Clone, PartialEq, Eq)]
+enum SelectionKey {
+    Hash(String),
+    Id(i64),
+}
+
+impl SelectionKey {
+    fn from_torrent(t: &Torrent) -> Self {
+        if !t.hash_string.is_empty() {
+            Self::Hash(t.hash_string.clone())
+        } else {
+            Self::Id(t.id)
+        }
+    }
+}
+
+fn capture_selection_and_cursor(app: &App) -> (Vec<SelectionKey>, Option<SelectionKey>) {
+    let selected_keys = app
+        .selected
         .iter()
-        .map(|torrent| torrent.id)
-        .collect()
+        .filter_map(|&index| app.filtered_get(index).map(SelectionKey::from_torrent))
+        .collect();
+    let cursor_key = app.filtered_get(app.cursor).map(SelectionKey::from_torrent);
+    (selected_keys, cursor_key)
+}
+
+fn restore_selection_and_cursor(
+    app: &mut App,
+    selected_keys: Vec<SelectionKey>,
+    cursor_key: Option<SelectionKey>,
+    allow_id_fallback: bool,
+) {
+    if selected_keys.is_empty() && cursor_key.is_none() {
+        app.selected.clear();
+        app.clamp_cursor();
+        return;
+    }
+
+    let mut hash_to_vis: HashMap<&str, usize> = HashMap::new();
+    let mut id_to_vis: HashMap<i64, usize> = HashMap::new();
+    for (vis_idx, &torrent_idx) in app.filtered_indices.iter().enumerate() {
+        if let Some(t) = app.torrents.get(torrent_idx) {
+            if !t.hash_string.is_empty() {
+                hash_to_vis.entry(t.hash_string.as_str()).or_insert(vis_idx);
+            }
+            if allow_id_fallback {
+                id_to_vis.entry(t.id).or_insert(vis_idx);
+            }
+        }
+    }
+
+    let lookup = |key: &SelectionKey| -> Option<usize> {
+        match key {
+            SelectionKey::Hash(h) => hash_to_vis.get(h.as_str()).copied(),
+            SelectionKey::Id(id) if allow_id_fallback => id_to_vis.get(id).copied(),
+            SelectionKey::Id(_) => None,
+        }
+    };
+
+    app.selected = selected_keys.iter().filter_map(lookup).collect();
+    if let Some(ref key) = cursor_key
+        && let Some(index) = lookup(key)
+    {
+        app.cursor = index;
+    }
+    app.clamp_cursor();
 }
 
 fn set_default_dir_from_list(app: &mut App, list: &[Torrent]) {
@@ -46,14 +107,7 @@ fn apply_torrent_delta(app: &mut App, delta: TorrentsArgs) -> bool {
         return false;
     }
 
-    let (selected_ids, cursor_id) = {
-        let selected_ids: Vec<i64> = app
-            .selected
-            .iter()
-            .filter_map(|&index| app.filtered_get(index).map(|t| t.id))
-            .collect();
-        (selected_ids, app.filtered_get(app.cursor).map(|t| t.id))
-    };
+    let (selected_keys, cursor_key) = capture_selection_and_cursor(app);
 
     if !delta.removed.is_empty() {
         let removed: HashSet<i64> = delta.removed.into_iter().collect();
@@ -91,17 +145,7 @@ fn apply_torrent_delta(app: &mut App, delta: TorrentsArgs) -> bool {
     app.torrents = list;
     app.rebuild_filter();
 
-    let visible_ids = visible_torrent_ids(app);
-    app.selected = selected_ids
-        .into_iter()
-        .filter_map(|id| visible_ids.iter().position(|&visible_id| visible_id == id))
-        .collect();
-    if let Some(id) = cursor_id
-        && let Some(index) = visible_ids.iter().position(|&visible_id| visible_id == id)
-    {
-        app.cursor = index;
-    }
-    app.clamp_cursor();
+    restore_selection_and_cursor(app, selected_keys, cursor_key, true);
     true
 }
 
@@ -110,56 +154,46 @@ fn fetch_torrent_list(
     tx: &mpsc::Sender<RefreshMsg>,
     need_full: bool,
     need_dir: bool,
-    list_fields: &'static [&'static str],
+    need_trackers: bool,
     discovered_dir: &mut Option<String>,
 ) {
+    let list_fields = torrent_list_fields(need_trackers);
     if need_full {
-        let r = client.get_torrents(list_fields);
-        if need_dir && let Ok(ref list) = r {
+        let r = client.get_torrents_with_epoch(list_fields);
+        if need_dir && let Ok((ref list, _)) = r {
             *discovered_dir = list
                 .iter()
                 .find(|t| !t.download_dir.is_empty())
                 .map(|t| t.download_dir.clone());
         }
-        let _ = tx.send(RefreshMsg::Torrents(r));
+        let _ = tx.send(RefreshMsg::Torrents {
+            result: r,
+            has_trackers: need_trackers,
+        });
     } else {
-        let r = client.get_torrents_delta(list_fields);
-        if need_dir && let Ok(ref delta) = r {
+        let r = client.get_torrents_delta_with_epoch(list_fields);
+        if need_dir && let Ok((ref delta, _)) = r {
             *discovered_dir = delta
                 .torrents
                 .iter()
                 .find(|t| !t.download_dir.is_empty())
                 .map(|t| t.download_dir.clone());
         }
-        let _ = tx.send(RefreshMsg::TorrentsDelta(r));
+        let _ = tx.send(RefreshMsg::TorrentsDelta {
+            result: r,
+            has_trackers: need_trackers,
+        });
     }
 }
 
-fn replace_torrent_list(app: &mut App, mut list: Vec<Torrent>) {
-    let (selected_ids, cursor_id) = {
-        let selected_ids: Vec<i64> = app
-            .selected
-            .iter()
-            .filter_map(|&index| app.filtered_get(index).map(|t| t.id))
-            .collect();
-        (selected_ids, app.filtered_get(app.cursor).map(|t| t.id))
-    };
+fn replace_torrent_list(app: &mut App, mut list: Vec<Torrent>, allow_id_fallback: bool) {
+    let (selected_keys, cursor_key) = capture_selection_and_cursor(app);
     set_default_dir_from_list(app, &list);
     app.sort_torrents(&mut list);
     app.torrents = list;
     app.rebuild_filter();
 
-    let visible_ids = visible_torrent_ids(app);
-    app.selected = selected_ids
-        .into_iter()
-        .filter_map(|id| visible_ids.iter().position(|&visible_id| visible_id == id))
-        .collect();
-    if let Some(id) = cursor_id
-        && let Some(index) = visible_ids.iter().position(|&visible_id| visible_id == id)
-    {
-        app.cursor = index;
-    }
-    app.clamp_cursor();
+    restore_selection_and_cursor(app, selected_keys, cursor_key, allow_id_fallback);
 }
 
 /// Trait for background data fetching and state synchronization with the Transmission daemon.
@@ -188,18 +222,16 @@ pub trait AppRefresh {
 
 impl AppRefresh for App {
     fn refresh_torrents(&mut self) {
-        let need_trackers = self
-            .filter_input
-            .trim()
-            .to_lowercase()
-            .starts_with("tracker:")
-            || self.has_tracker_event_rule();
+        let need_trackers = self.needs_tracker_data();
         let fields = torrent_list_fields(need_trackers);
-        match self.client.get_torrents(fields) {
-            Ok(list) => {
-                replace_torrent_list(self, list);
+        match self.client.get_torrents_with_epoch(fields) {
+            Ok((list, epoch)) => {
+                let allow_id_fallback = epoch == self.last_session_epoch;
+                replace_torrent_list(self, list, allow_id_fallback);
                 self.have_full_snapshot = true;
-                self.last_sync_at = Some(Instant::now());
+                self.have_tracker_data = need_trackers;
+                self.last_session_epoch = epoch;
+                self.last_full_sync_at = Some(Instant::now());
                 self.dirty = true;
                 self.last_error = None;
                 self.error_since = None;
@@ -255,18 +287,13 @@ impl AppRefresh for App {
         let free_tick = self.free_space_tick;
         let default_dir = self.default_download_dir.clone();
         let need_dir = default_dir.is_none();
+        let need_trackers = self.needs_tracker_data();
         let need_full = !self.have_full_snapshot
             || self.client.session_epoch() != self.last_session_epoch
             || self
-                .last_sync_at
-                .is_none_or(|t| t.elapsed() >= FULL_RESYNC_GAP);
-        let need_trackers = self
-            .filter_input
-            .trim()
-            .to_lowercase()
-            .starts_with("tracker:")
-            || self.has_tracker_event_rule();
-        let list_fields = torrent_list_fields(need_trackers);
+                .last_full_sync_at
+                .is_none_or(|t| t.elapsed() >= FULL_RESYNC_GAP)
+            || (need_trackers && !self.have_tracker_data);
 
         std::thread::spawn(move || {
             let mut discovered_dir: Option<String> = None;
@@ -277,7 +304,7 @@ impl AppRefresh for App {
                         &tx,
                         need_full,
                         need_dir,
-                        list_fields,
+                        need_trackers,
                         &mut discovered_dir,
                     );
                 }
@@ -288,7 +315,7 @@ impl AppRefresh for App {
                         &tx,
                         need_full,
                         need_dir,
-                        list_fields,
+                        need_trackers,
                         &mut discovered_dir,
                     );
                 }
@@ -319,12 +346,17 @@ impl AppRefresh for App {
     fn drain_results(&mut self) {
         while let Ok(msg) = self.refresh_rx.try_recv() {
             match msg {
-                RefreshMsg::Torrents(result) => match result {
-                    Ok(list) => {
-                        replace_torrent_list(self, list);
+                RefreshMsg::Torrents {
+                    result,
+                    has_trackers,
+                } => match result {
+                    Ok((list, epoch)) => {
+                        let allow_id_fallback = epoch == self.last_session_epoch;
+                        replace_torrent_list(self, list, allow_id_fallback);
                         self.have_full_snapshot = true;
-                        self.last_session_epoch = self.client.session_epoch();
-                        self.last_sync_at = Some(Instant::now());
+                        self.have_tracker_data = has_trackers;
+                        self.last_session_epoch = epoch;
+                        self.last_full_sync_at = Some(Instant::now());
                         self.dirty = true;
                         self.last_error = None;
                         self.error_since = None;
@@ -349,15 +381,27 @@ impl AppRefresh for App {
                         self.dirty = true;
                     }
                 },
-                RefreshMsg::TorrentsDelta(result) => match result {
-                    Ok(delta) => {
-                        // If the daemon restarted mid-flight (new session ID), discard
-                        // the delta and force a full resync on the next tick.
-                        if self.client.session_epoch() != self.last_session_epoch {
+                RefreshMsg::TorrentsDelta {
+                    result,
+                    has_trackers,
+                } => match result {
+                    Ok((delta, epoch)) => {
+                        // Discard deltas served by a different daemon session and force a
+                        // full resync on the next tick.
+                        if epoch != self.last_session_epoch
+                            || self.client.session_epoch() != self.last_session_epoch
+                        {
                             self.have_full_snapshot = false;
                         } else {
+                            let delta_had_rows = !delta.torrents.is_empty();
                             let changed = apply_torrent_delta(self, delta);
-                            self.last_sync_at = Some(Instant::now());
+                            if delta_had_rows && !has_trackers {
+                                self.have_tracker_data = false;
+                            }
+                            if self.needs_tracker_data() && !self.have_tracker_data && !has_trackers
+                            {
+                                self.have_full_snapshot = false;
+                            }
                             if self.last_error.take().is_some() {
                                 self.error_since = None;
                                 self.dirty = true;
@@ -469,6 +513,7 @@ impl AppRefresh for App {
     #[cfg(feature = "rsync")]
     fn refresh_rsync(&mut self) {
         self.rsync_state = crate::rsync::RsyncState::load();
+        self.dirty = true;
     }
 
     fn trigger_event_snapshot(&mut self) {
@@ -478,8 +523,9 @@ impl AppRefresh for App {
         self.event_snapshot_in_flight = true;
         let client = Arc::clone(&self.client);
         let tx = self.refresh_tx.clone();
+        let fields = torrent_list_fields(self.has_tracker_event_rule());
         std::thread::spawn(move || {
-            let result = client.get_torrents(crate::protocol::TORRENT_LIST_FIELDS);
+            let result = client.get_torrents(fields);
             let _ = tx.send(crate::app::RefreshMsg::EventSnapshot(result));
         });
     }

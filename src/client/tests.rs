@@ -729,3 +729,44 @@ fn typed_rpc_reports_non_success_and_keeps_epoch_on_same_session_id() {
     assert!(list.is_empty());
     assert_eq!(client.session_epoch(), 0);
 }
+
+#[test]
+fn numeric_id_mutations_refuse_retry_when_session_id_changes() {
+    let server = ScriptedServer::start(vec![
+        // Establish initial session ID sid-1.
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
+        Response::json(json!({"result": "success", "arguments": {"torrents": []}})),
+        // Simulate daemon restart on numeric-ID remove -> must NOT auto-retry!
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
+        // Hash-based remove IS allowed to retry across sid-2 -> sid-3.
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-3"),
+        Response::json(json!({"result": "success", "arguments": {}})),
+    ]);
+    let client = client(&server);
+    client.get_torrents(TORRENT_LIST_FIELDS).unwrap();
+
+    let err = client
+        .set_location_refs(&[TorrentRef::Id(1)], "/moved", true)
+        .unwrap_err();
+    assert!(
+        err.contains("daemon session changed"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(client.session_epoch(), 1);
+
+    let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    client
+        .remove_refs(&[TorrentRef::Hash(hash.into())], false)
+        .unwrap();
+    assert_eq!(client.session_epoch(), 2);
+
+    let _init_409 = server.request();
+    let _init_get = server.request();
+    let refused_req = server.request();
+    assert_eq!(refused_req.method(), "torrent-set-location");
+    let hash_409 = server.request();
+    assert_eq!(hash_409.method(), "torrent-remove");
+    let hash_retry = server.request();
+    assert_eq!(hash_retry.method(), "torrent-remove");
+    assert_eq!(hash_retry.arguments()["ids"], json!([hash]));
+}

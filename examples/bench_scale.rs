@@ -53,7 +53,7 @@ fn torrent_json(i: usize, tick: usize, fields: &[String], table: bool) -> Value 
     } else {
         0
     };
-    let rate_up = if status == 6 && i % 50 == 0 {
+    let rate_up = if status == 6 && i.is_multiple_of(50) {
         250_000 + ((i + tick) % 200) as i64 * 50
     } else {
         0
@@ -62,11 +62,15 @@ fn torrent_json(i: usize, tick: usize, fields: &[String], table: bool) -> Value 
     let eta = if status == 4 { 3600 } else { -1 };
     let peers_conn = if active { 12 } else { 0 };
     let peers_send = if status == 4 { 8 } else { 0 };
-    let peers_get = if status == 6 && i % 50 == 0 { 2 } else { 0 };
+    let peers_get = if status == 6 && i.is_multiple_of(50) {
+        2
+    } else {
+        0
+    };
     let name = format!("Linux-Distro-Release-2026-x86_64-DVD-Image-{i:05}.iso");
     let hash = format!("{i:040x}");
     let dir = format!("/mnt/storage/torrents/bucket-{:02}", i % 20);
-    let labels = if i % 4 == 0 {
+    let labels = if i.is_multiple_of(4) {
         json!(["linux", "iso"])
     } else {
         json!([])
@@ -349,11 +353,17 @@ fn run_bench(count: usize, delay_ms: u64) {
     let delta_reqs_before = state.requests.load(Ordering::Relaxed);
     let delta_bytes_before = state.resp_bytes.load(Ordering::Relaxed);
     let t0 = Instant::now();
-    let delta_res = client.get_torrents_delta(TORRENT_LIST_FIELDS);
-    let delta_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (delta_res, delta_count) = match client.get_torrents_delta_with_epoch(TORRENT_LIST_FIELDS) {
+        Ok((d, _)) => {
+            let n = d.torrents.len();
+            (Ok(d), n)
+        }
+        Err(e) => (Err(e), 0),
+    };
+    let delta_rpc_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let delta_reqs = state.requests.load(Ordering::Relaxed) - delta_reqs_before;
     let delta_bytes = state.resp_bytes.load(Ordering::Relaxed) - delta_bytes_before;
-    let delta_count = delta_res.as_ref().map(|d| d.torrents.len()).unwrap_or(0);
+    let _ = delta_res;
 
     let mut app = App::try_new(client, Config::default()).expect("default config");
     app.torrents = parsed_torrents;
@@ -388,8 +398,29 @@ fn run_bench(count: usize, delay_ms: u64) {
         draw_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
 
+    // Measure combined delta refresh + apply + O(N) selection restore + redraw.
+    app.refresh_torrents();
+    app.selected = (0..app.torrents.len()).collect();
+    app.dirty = false;
+    state.tick.fetch_add(1, Ordering::Relaxed);
+    let combined_t0 = Instant::now();
+    app.trigger_refresh();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !app.dirty && Instant::now() < deadline {
+        app.drain_results();
+        if !app.dirty {
+            thread::yield_now();
+        }
+    }
+    terminal
+        .draw(|f| ui::draw(f, &app))
+        .expect("draw after delta");
+    let delta_apply_draw_ms = combined_t0.elapsed().as_secs_f64() * 1000.0;
+    let preserved_selected = app.selected.len();
+    app.selected.clear();
+
     println!(
-        "AFTER count={count} delay_ms={delay_ms} full_json_mb={:.2} parse_1pass_ms={:.2} client_ok={} client_ms={:.2} client_reqs={client_reqs} client_bytes={client_bytes} delta_count={delta_count} delta_ms={delta_ms:.2} delta_reqs={delta_reqs} delta_bytes={delta_bytes} sort_name_ms={:.2} filter_ms={:.2} draw_ms={:.2} rss_mb={:.1}",
+        "AFTER count={count} delay_ms={delay_ms} full_json_mb={:.2} parse_1pass_ms={:.2} client_ok={} client_ms={:.2} client_reqs={client_reqs} client_bytes={client_bytes} delta_count={delta_count} delta_rpc_ms={delta_rpc_ms:.2} delta_apply_draw_ms={delta_apply_draw_ms:.2} preserved_selected={preserved_selected} delta_reqs={delta_reqs} delta_bytes={delta_bytes} sort_name_ms={:.2} filter_ms={:.2} draw_ms={:.2} rss_mb={:.1}",
         full_bytes as f64 / (1024.0 * 1024.0),
         median_ms(parse_ms),
         client_res.is_ok(),

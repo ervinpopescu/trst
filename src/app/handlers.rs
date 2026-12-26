@@ -243,7 +243,9 @@ impl AppHandlers for App {
             self.modal = Some(Modal::AddUrl(String::new()));
         } else if b.change_location.matches(code, mods) {
             let targets = self.target_refs();
-            if !targets.is_empty() {
+            if targets.iter().any(|r| matches!(r, TorrentRef::Id(_))) {
+                self.set_error("cannot move torrent: missing hashString");
+            } else if !targets.is_empty() {
                 // If only one torrent is selected, pre-fill its current location.
                 let mut initial_loc = String::new();
                 if targets.len() == 1
@@ -316,7 +318,9 @@ impl AppHandlers for App {
             self.rebuild_filter();
         } else if b.edit_labels.matches(code, mods) {
             let targets = self.target_refs();
-            if let Some(t) = self.filtered_get(self.cursor) {
+            if targets.iter().any(|r| matches!(r, TorrentRef::Id(_))) {
+                self.set_error("cannot edit labels: missing hashString");
+            } else if let Some(t) = self.filtered_get(self.cursor) {
                 self.label_input = t.labels.join(", ");
                 self.label_targets = targets;
                 self.label_editing = true;

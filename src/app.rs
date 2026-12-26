@@ -38,10 +38,16 @@ pub enum RefreshMsg {
         kind: crate::events::LifecycleEventKind,
         result: Result<crate::events::ActionProgress, crate::events::ActionFailure>,
     },
-    /// Periodic torrent list update from Transmission daemon.
-    Torrents(Result<Vec<Torrent>, String>),
+    /// Periodic torrent list update from Transmission daemon, tagged with session epoch and tracker presence.
+    Torrents {
+        result: Result<(Vec<Torrent>, u64), String>,
+        has_trackers: bool,
+    },
     /// Incremental `recently-active` torrent list update from Transmission daemon.
-    TorrentsDelta(Result<TorrentsArgs, String>),
+    TorrentsDelta {
+        result: Result<(TorrentsArgs, u64), String>,
+        has_trackers: bool,
+    },
     /// Periodic detail update for the active detail torrent.
     Detail(Box<Result<Option<Torrent>, String>>),
     /// Session stats, free disk space, and default download directory update.
@@ -255,10 +261,12 @@ pub struct App {
     refresh_rx: mpsc::Receiver<RefreshMsg>,
     /// Guard preventing concurrent periodic refresh threads.
     refresh_in_flight: bool,
-    /// True after a complete torrent list has been loaded; reset on gap or count mismatch.
+    /// True after a complete torrent list has been loaded; reset on gap, restart, or count mismatch.
     have_full_snapshot: bool,
-    /// Timestamp of the last successful full or delta sync.
-    last_sync_at: Option<Instant>,
+    /// True when the cached full snapshot includes `trackerStats`.
+    have_tracker_data: bool,
+    /// Timestamp of the last successful full snapshot (not reset by delta syncs).
+    last_full_sync_at: Option<Instant>,
     /// Client session epoch observed at the last full snapshot (detects daemon restarts).
     last_session_epoch: u64,
     /// Whether the UI needs to be redrawn on the next loop iteration.
@@ -332,7 +340,8 @@ impl App {
             refresh_rx,
             refresh_in_flight: false,
             have_full_snapshot: false,
-            last_sync_at: None,
+            have_tracker_data: false,
+            last_full_sync_at: None,
             last_session_epoch: 0,
             dirty: true,
             pending_url_save: None,
@@ -476,6 +485,15 @@ impl App {
             .chain(self.events.on_download_started.iter())
             .chain(self.events.on_download_finished.iter())
             .any(|r| r.require_tracker.is_some())
+    }
+
+    /// Returns true if the active filter or any event rule requires `trackerStats`.
+    pub fn needs_tracker_data(&self) -> bool {
+        self.filter_input
+            .trim()
+            .to_lowercase()
+            .starts_with("tracker:")
+            || self.has_tracker_event_rule()
     }
 
     /// Evaluates a new torrent snapshot against compiled event rules and enqueues matching actions.

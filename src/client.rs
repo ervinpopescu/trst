@@ -2,7 +2,6 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use std::fmt;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::protocol::*;
@@ -110,13 +109,17 @@ where
 /// Upper bound for RPC JSON responses (128 MB) so 50k+ torrent lists do not fail ureq's 10 MB default.
 const MAX_RPC_RESPONSE_BYTES: u64 = 128 * 1024 * 1024;
 
+struct SessionState {
+    id: Option<String>,
+    epoch: u64,
+}
+
 /// HTTP client wrapper for Transmission JSON-RPC protocol over HTTP/HTTPS.
 pub struct TransmissionClient {
     agent: ureq::Agent,
     pub url: String,
     auth_header: Mutex<Option<String>>,
-    session_id: Mutex<Option<String>>,
-    session_epoch: AtomicU64,
+    session: Mutex<SessionState>,
 }
 
 impl TransmissionClient {
@@ -150,14 +153,13 @@ impl TransmissionClient {
             agent,
             url: url.to_string(),
             auth_header: Mutex::new(auth_header),
-            session_id: Mutex::new(None),
-            session_epoch: AtomicU64::new(0),
+            session: Mutex::new(SessionState { id: None, epoch: 0 }),
         }
     }
 
     /// Monotonic counter incremented when the daemon issues a new session ID after 409.
     pub fn session_epoch(&self) -> u64 {
-        self.session_epoch.load(Ordering::Relaxed)
+        self.session.lock().unwrap().epoch
     }
 
     /// Sets or replaces the HTTP Basic authentication header credentials.
@@ -168,30 +170,41 @@ impl TransmissionClient {
     }
 
     fn rpc(&self, method: &str, args: Option<Value>) -> Result<RpcResponse, String> {
-        let env: RpcResponse = self.rpc_raw(method, args)?;
+        self.rpc_with_session_guard(method, args, true)
+    }
+
+    fn rpc_with_session_guard(
+        &self,
+        method: &str,
+        args: Option<Value>,
+        allow_session_change_retry: bool,
+    ) -> Result<RpcResponse, String> {
+        let (env, _epoch): (RpcResponse, u64) =
+            self.rpc_raw(method, args, allow_session_change_retry)?;
         if env.result != "success" {
             return Err(format!("RPC error: {}", env.result));
         }
         Ok(env)
     }
 
-    fn rpc_typed<T: serde::de::DeserializeOwned + Default>(
+    fn rpc_typed_with_epoch<T: serde::de::DeserializeOwned + Default>(
         &self,
         method: &str,
         args: Option<Value>,
-    ) -> Result<T, String> {
-        let env: RpcEnvelope<T> = self.rpc_raw(method, args)?;
+    ) -> Result<(T, u64), String> {
+        let (env, epoch): (RpcEnvelope<T>, u64) = self.rpc_raw(method, args, true)?;
         if env.result != "success" {
             return Err(format!("RPC error: {}", env.result));
         }
-        Ok(env.arguments)
+        Ok((env.arguments, epoch))
     }
 
     fn rpc_raw<R: serde::de::DeserializeOwned>(
         &self,
         method: &str,
         args: Option<Value>,
-    ) -> Result<R, String> {
+        allow_session_change_retry: bool,
+    ) -> Result<(R, u64), String> {
         let body = RpcRequest {
             method,
             arguments: args,
@@ -209,7 +222,11 @@ impl TransmissionClient {
             if let Some(auth) = self.auth_header.lock().unwrap().clone() {
                 req = req.header("Authorization", auth);
             }
-            if let Some(sid) = self.session_id.lock().unwrap().as_deref() {
+            let (sid_opt, used_epoch) = {
+                let guard = self.session.lock().unwrap();
+                (guard.id.clone(), guard.epoch)
+            };
+            if let Some(sid) = sid_opt.as_deref() {
                 req = req.header("X-Transmission-Session-Id", sid);
             }
 
@@ -223,12 +240,19 @@ impl TransmissionClient {
                             {
                                 return Err("malformed session ID in response header".into());
                             }
-                            let mut guard = self.session_id.lock().unwrap();
-                            if guard.as_deref() != Some(sid_str) {
-                                if guard.is_some() {
-                                    self.session_epoch.fetch_add(1, Ordering::Relaxed);
+                            let mut guard = self.session.lock().unwrap();
+                            if guard.id.as_deref() != Some(sid_str) {
+                                let had_session = guard.id.is_some();
+                                if had_session {
+                                    guard.epoch += 1;
                                 }
-                                *guard = Some(sid_str.to_string());
+                                guard.id = Some(sid_str.to_string());
+                                if had_session && !allow_session_change_retry {
+                                    return Err(
+                                        "daemon session changed; refusing to retry numeric torrent ID"
+                                            .into(),
+                                    );
+                                }
                             }
                             continue;
                         }
@@ -248,7 +272,7 @@ impl TransmissionClient {
 
                     let parsed: R = serde_json::from_slice(&bytes)
                         .map_err(|e: serde_json::Error| e.to_string())?;
-                    return Ok(parsed);
+                    return Ok((parsed, used_epoch));
                 }
                 Err(e) => return Err(e.to_string()),
             }
@@ -259,27 +283,41 @@ impl TransmissionClient {
 
     /// Fetches all torrents with the requested JSON-RPC fields in a single parse pass.
     pub fn get_torrents(&self, fields: &[&str]) -> Result<Vec<Torrent>, String> {
-        let args = json!({ "fields": fields });
-        let parsed: TorrentsArgs = self.rpc_typed("torrent-get", Some(args))?;
-        Ok(parsed.torrents)
+        self.get_torrents_with_epoch(fields).map(|(list, _)| list)
     }
 
-    /// Fetches only recently-active torrents and removed IDs since Transmission's active window.
-    pub fn get_torrents_delta(&self, fields: &[&str]) -> Result<TorrentsArgs, String> {
+    /// Fetches all torrents along with the session epoch that served the response.
+    pub fn get_torrents_with_epoch(&self, fields: &[&str]) -> Result<(Vec<Torrent>, u64), String> {
+        let args = json!({ "fields": fields });
+        let (parsed, epoch): (TorrentsArgs, u64) =
+            self.rpc_typed_with_epoch("torrent-get", Some(args))?;
+        Ok((parsed.torrents, epoch))
+    }
+
+    /// Fetches recently-active torrents along with the session epoch that served the response.
+    pub fn get_torrents_delta_with_epoch(
+        &self,
+        fields: &[&str],
+    ) -> Result<(TorrentsArgs, u64), String> {
         let args = json!({ "ids": "recently-active", "fields": fields });
-        self.rpc_typed("torrent-get", Some(args))
+        self.rpc_typed_with_epoch("torrent-get", Some(args))
     }
 
     /// Fetches a single torrent by ID with the requested JSON-RPC fields.
     pub fn get_torrent(&self, id: i64, fields: &[&str]) -> Result<Option<Torrent>, String> {
         let args = json!({ "ids": [id], "fields": fields });
-        let parsed: TorrentsArgs = self.rpc_typed("torrent-get", Some(args))?;
+        let (parsed, _epoch): (TorrentsArgs, u64) =
+            self.rpc_typed_with_epoch("torrent-get", Some(args))?;
         Ok(parsed.torrents.into_iter().next())
+    }
+
+    fn refs_all_hashes(refs: &[TorrentRef]) -> bool {
+        refs.iter().all(|r| matches!(r, TorrentRef::Hash(_)))
     }
 
     fn torrent_action(&self, method: &str, ids: &[i64]) -> Result<(), String> {
         let args = json!({ "ids": ids });
-        self.rpc(method, Some(args))?;
+        self.rpc_with_session_guard(method, Some(args), false)?;
         Ok(())
     }
 
@@ -309,7 +347,7 @@ impl TransmissionClient {
             "ids": ids,
             "delete-local-data": delete_local,
         });
-        self.rpc("torrent-remove", Some(args))?;
+        self.rpc_with_session_guard("torrent-remove", Some(args), false)?;
         Ok(())
     }
 
@@ -319,7 +357,7 @@ impl TransmissionClient {
             "ids": refs,
             "delete-local-data": delete_local,
         });
-        self.rpc("torrent-remove", Some(args))?;
+        self.rpc_with_session_guard("torrent-remove", Some(args), Self::refs_all_hashes(refs))?;
         Ok(())
     }
 
@@ -423,14 +461,14 @@ impl TransmissionClient {
     /// Sets labels on the specified torrent IDs.
     pub fn set_labels(&self, ids: &[i64], labels: &[String]) -> Result<(), String> {
         let args = serde_json::json!({ "ids": ids, "labels": labels });
-        self.rpc("torrent-set", Some(args))?;
+        self.rpc_with_session_guard("torrent-set", Some(args), false)?;
         Ok(())
     }
 
     /// Sets labels on the specified torrents by stable `TorrentRef` (hash when known).
     pub fn set_labels_refs(&self, refs: &[TorrentRef], labels: &[String]) -> Result<(), String> {
         let args = serde_json::json!({ "ids": refs, "labels": labels });
-        self.rpc("torrent-set", Some(args))?;
+        self.rpc_with_session_guard("torrent-set", Some(args), Self::refs_all_hashes(refs))?;
         Ok(())
     }
 
@@ -449,7 +487,7 @@ impl TransmissionClient {
         // The spec documents the method name as `torrent_set_location` (with underscores),
         // but other methods use hyphens. Both are usually supported, but we'll use hyphens
         // to match the others. If it fails, we'll try underscores.
-        self.rpc("torrent-set-location", Some(args))?;
+        self.rpc_with_session_guard("torrent-set-location", Some(args), false)?;
         Ok(())
     }
 
@@ -465,7 +503,11 @@ impl TransmissionClient {
             "location": location,
             "move": move_files,
         });
-        self.rpc("torrent-set-location", Some(args))?;
+        self.rpc_with_session_guard(
+            "torrent-set-location",
+            Some(args),
+            Self::refs_all_hashes(refs),
+        )?;
         Ok(())
     }
 

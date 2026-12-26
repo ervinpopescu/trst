@@ -29,13 +29,93 @@ pub struct RpcEnvelope<T> {
     pub tag: Option<u64>,
 }
 
+/// Upper bound on decoded torrent rows per `torrent-get` response.
+pub const MAX_DECODED_TORRENTS: usize = 200_000;
+
 /// Typed arguments returned by `torrent-get`.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct TorrentsArgs {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_torrents_capped")]
     pub torrents: Vec<Torrent>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_removed_capped")]
     pub removed: Vec<i64>,
+}
+
+fn deserialize_torrents_capped<'de, D>(deserializer: D) -> Result<Vec<Torrent>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_torrents_with_limit(deserializer, MAX_DECODED_TORRENTS)
+}
+
+fn deserialize_removed_capped<'de, D>(deserializer: D) -> Result<Vec<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_seq_with_limit(deserializer, MAX_DECODED_TORRENTS, |_| Ok(()))
+}
+
+fn deserialize_torrents_with_limit<'de, D>(
+    deserializer: D,
+    limit: usize,
+) -> Result<Vec<Torrent>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_seq_with_limit(deserializer, limit, |torrent: &Torrent| {
+        if torrent.id <= 0 {
+            Err("torrent entry missing valid positive id")
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn deserialize_seq_with_limit<'de, D, T, F>(
+    deserializer: D,
+    limit: usize,
+    validate: F,
+) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+    F: Fn(&T) -> Result<(), &'static str>,
+{
+    struct Visitor<T, F>(usize, F, std::marker::PhantomData<T>);
+
+    impl<'de, T, F> serde::de::Visitor<'de> for Visitor<T, F>
+    where
+        T: Deserialize<'de>,
+        F: Fn(&T) -> Result<(), &'static str>,
+    {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a sequence of at most {} items", self.0)
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut out = Vec::new();
+            while let Some(item) = seq.next_element::<T>()? {
+                if out.len() >= self.0 {
+                    return Err(serde::de::Error::custom(format!(
+                        "response exceeds maximum of {} items",
+                        self.0
+                    )));
+                }
+                if let Err(msg) = (self.1)(&item) {
+                    return Err(serde::de::Error::custom(msg));
+                }
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_seq(Visitor(limit, validate, std::marker::PhantomData))
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
