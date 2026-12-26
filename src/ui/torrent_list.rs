@@ -10,7 +10,26 @@ use crate::util;
 
 pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let th = &app.theme;
-    let visible = app.filtered_torrents();
+    let visible_len = app.filtered_len();
+
+    // Reserve 3 rows for top border, header row, and bottom border.
+    let viewport_rows = area.height.saturating_sub(3) as usize;
+    let mut scroll = app.list_scroll.get();
+    if visible_len == 0 || viewport_rows == 0 {
+        scroll = 0;
+    } else {
+        if app.cursor < scroll {
+            scroll = app.cursor;
+        } else if app.cursor >= scroll + viewport_rows {
+            scroll = app.cursor + 1 - viewport_rows;
+        }
+        let max_scroll = visible_len.saturating_sub(viewport_rows);
+        if scroll > max_scroll {
+            scroll = max_scroll;
+        }
+    }
+    app.list_scroll.set(scroll);
+    let end = (scroll + viewport_rows).min(visible_len);
 
     let sort_idx = app.sort_column.column_index();
     let sort_arrow = if app.sort_ascending { "▲" } else { "▼" };
@@ -37,10 +56,9 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         )
         .bottom_margin(0);
 
-    let rows: Vec<Row> = visible
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
+    let rows: Vec<Row> = (scroll..end)
+        .filter_map(|i| {
+            let t = app.filtered_get(i)?;
             let progress = format!(
                 "{} {}",
                 util::progress_bar(t.percent_done, 10),
@@ -80,7 +98,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                 (false, false) => style_for_status(t.status, th),
             };
 
-            Row::new(cells).style(style)
+            Some(Row::new(cells).style(style))
         })
         .collect();
 
@@ -96,7 +114,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(7),
     ];
 
-    let title = format!(" Torrents ({}) ", visible.len());
+    let title = format!(" Torrents ({visible_len}) ");
     let table = Table::new(rows, widths)
         .header(header)
         .block(Block::default().title(title).borders(Borders::ALL))
