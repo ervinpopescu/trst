@@ -19,6 +19,105 @@ pub struct RpcResponse {
     pub tag: Option<u64>,
 }
 
+/// Typed RPC response envelope for single-pass deserialization without a DOM intermediary.
+#[derive(Deserialize)]
+pub struct RpcEnvelope<T> {
+    pub result: String,
+    pub arguments: T,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub tag: Option<u64>,
+}
+
+/// Upper bound on decoded torrent rows per `torrent-get` response.
+pub const MAX_DECODED_TORRENTS: usize = 200_000;
+
+/// Typed arguments returned by `torrent-get`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct TorrentsArgs {
+    #[serde(default, deserialize_with = "deserialize_torrents_capped")]
+    pub torrents: Vec<Torrent>,
+    #[serde(default, deserialize_with = "deserialize_removed_capped")]
+    pub removed: Vec<i64>,
+}
+
+fn deserialize_torrents_capped<'de, D>(deserializer: D) -> Result<Vec<Torrent>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_torrents_with_limit(deserializer, MAX_DECODED_TORRENTS)
+}
+
+fn deserialize_removed_capped<'de, D>(deserializer: D) -> Result<Vec<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_seq_with_limit(deserializer, MAX_DECODED_TORRENTS, |_| Ok(()))
+}
+
+fn deserialize_torrents_with_limit<'de, D>(
+    deserializer: D,
+    limit: usize,
+) -> Result<Vec<Torrent>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_seq_with_limit(deserializer, limit, |torrent: &Torrent| {
+        if torrent.id <= 0 {
+            Err("torrent entry missing valid positive id")
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn deserialize_seq_with_limit<'de, D, T, F>(
+    deserializer: D,
+    limit: usize,
+    validate: F,
+) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+    F: Fn(&T) -> Result<(), &'static str>,
+{
+    struct Visitor<T, F>(usize, F, std::marker::PhantomData<T>);
+
+    impl<'de, T, F> serde::de::Visitor<'de> for Visitor<T, F>
+    where
+        T: Deserialize<'de>,
+        F: Fn(&T) -> Result<(), &'static str>,
+    {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a sequence of at most {} items", self.0)
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut out = Vec::new();
+            while let Some(item) = seq.next_element::<T>()? {
+                if out.len() >= self.0 {
+                    return Err(serde::de::Error::custom(format!(
+                        "response exceeds maximum of {} items",
+                        self.0
+                    )));
+                }
+                if let Err(msg) = (self.1)(&item) {
+                    return Err(serde::de::Error::custom(msg));
+                }
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_seq(Visitor(limit, validate, std::marker::PhantomData))
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Torrent {
@@ -264,8 +363,30 @@ pub struct FreeSpace {
     pub path: String,
 }
 
+/// Stable torrent identifier for Transmission RPC `ids` arguments.
+///
+/// Transmission reassigns numeric `id` values on daemon restart, whereas
+/// `hashString` remains stable. Prefer `Hash` whenever available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum TorrentRef {
+    Hash(String),
+    Id(i64),
+}
+
+impl TorrentRef {
+    pub fn from_torrent(t: &Torrent) -> Self {
+        if !t.hash_string.is_empty() {
+            Self::Hash(t.hash_string.clone())
+        } else {
+            Self::Id(t.id)
+        }
+    }
+}
+
 pub const TORRENT_LIST_FIELDS: &[&str] = &[
     "id",
+    "hashString",
     "name",
     "status",
     "totalSize",
@@ -274,20 +395,41 @@ pub const TORRENT_LIST_FIELDS: &[&str] = &[
     "rateUpload",
     "uploadRatio",
     "eta",
-    "peersConnected",
     "peersSendingToUs",
     "peersGettingFromUs",
-    "error",
-    "errorString",
-    "sizeWhenDone",
-    "leftUntilDone",
     "queuePosition",
-    "isFinished",
+    "sequential_download",
+    "labels",
+    "downloadDir",
+];
+
+pub const TORRENT_LIST_FIELDS_WITH_TRACKERS: &[&str] = &[
+    "id",
+    "hashString",
+    "name",
+    "status",
+    "totalSize",
+    "percentDone",
+    "rateDownload",
+    "rateUpload",
+    "uploadRatio",
+    "eta",
+    "peersSendingToUs",
+    "peersGettingFromUs",
+    "queuePosition",
     "sequential_download",
     "trackerStats",
     "labels",
     "downloadDir",
 ];
+
+pub fn torrent_list_fields(need_trackers: bool) -> &'static [&'static str] {
+    if need_trackers {
+        TORRENT_LIST_FIELDS_WITH_TRACKERS
+    } else {
+        TORRENT_LIST_FIELDS
+    }
+}
 
 pub const TORRENT_DETAIL_FIELDS: &[&str] = &[
     "id",

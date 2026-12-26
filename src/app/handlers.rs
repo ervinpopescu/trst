@@ -79,7 +79,7 @@ impl AppHandlers for App {
             }
             Some(Modal::AddUrl(_))
             | Some(Modal::AddLocation { .. })
-            | Some(Modal::ChangeLocation(_)) => {
+            | Some(Modal::ChangeLocation { .. }) => {
                 self.handle_add_input(key);
                 return;
             }
@@ -92,6 +92,7 @@ impl AppHandlers for App {
                 KeyCode::Esc => {
                     self.label_editing = false;
                     self.label_input.clear();
+                    self.label_targets.clear();
                 }
                 KeyCode::Backspace => {
                     self.label_input.pop();
@@ -109,13 +110,18 @@ impl AppHandlers for App {
                 self.handle_filter_input(key);
                 return;
             }
-            Some(Modal::Confirm(confirm @ (Confirm::Remove | Confirm::DeleteFiles))) => {
+            Some(Modal::Confirm {
+                kind: confirm @ (Confirm::Remove | Confirm::DeleteFiles),
+                targets,
+            }) => {
                 let confirm = *confirm;
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        let ids = self.target_ids();
+                        let targets = targets.clone();
                         let delete = matches!(confirm, Confirm::DeleteFiles);
-                        if let Err(e) = self.client.remove(&ids, delete) {
+                        if !targets.is_empty()
+                            && let Err(e) = self.client.remove_refs(&targets, delete)
+                        {
                             self.set_error(e);
                         }
                         self.selected.clear();
@@ -170,111 +176,125 @@ impl AppHandlers for App {
                 self.selected.insert(self.cursor);
             }
         } else if b.enter.matches(code, mods) {
-            let visible = self.filtered_torrents();
-            if let Some(&torrent) = visible.get(self.cursor) {
-                let tid = torrent.id;
-                match self.client.get_torrent(tid, TORRENT_DETAIL_FIELDS) {
-                    Ok(Some(t)) => {
-                        self.detail_torrent = Some(t);
-                        self.file_cursor = 0;
-                        self.file_selected.clear();
-                        self.view = View::Files;
-                    }
-                    Ok(None) => self.set_error("torrent not found"),
-                    Err(e) => self.set_error(e),
-                }
+            if let Some(torrent) = fetch_detail_at_cursor(self) {
+                self.detail_torrent = Some(torrent);
+                self.file_cursor = 0;
+                self.file_selected.clear();
+                self.view = View::Files;
             }
         } else if b.details.matches(code, mods) {
-            let visible = self.filtered_torrents();
-            if let Some(&torrent) = visible.get(self.cursor) {
-                let tid = torrent.id;
-                match self.client.get_torrent(tid, TORRENT_DETAIL_FIELDS) {
-                    Ok(Some(t)) => {
-                        self.detail_torrent = Some(t);
-                        self.view = View::Details;
-                    }
-                    Ok(None) => self.set_error("torrent not found"),
-                    Err(e) => self.set_error(e),
-                }
+            if let Some(torrent) = fetch_detail_at_cursor(self) {
+                self.detail_torrent = Some(torrent);
+                self.view = View::Details;
             }
         } else if b.pause.matches(code, mods) {
-            let ids = self.target_ids();
-            if !ids.is_empty() {
-                let mut stopped_ids: Vec<i64> = Vec::new();
-                let mut running_ids: Vec<i64> = Vec::new();
-                for t in self.torrents.iter().filter(|t| ids.contains(&t.id)) {
-                    if t.is_stopped() {
-                        stopped_ids.push(t.id);
-                    } else {
-                        running_ids.push(t.id);
-                    }
+            let mut stopped_refs: Vec<TorrentRef> = Vec::new();
+            let mut running_refs: Vec<TorrentRef> = Vec::new();
+            for t in targeted_torrents(self) {
+                let target = TorrentRef::from_torrent(t);
+                if t.is_stopped() {
+                    stopped_refs.push(target);
+                } else {
+                    running_refs.push(target);
                 }
-                if !stopped_ids.is_empty()
-                    && let Err(e) = self.client.start(&stopped_ids)
+            }
+            if !stopped_refs.is_empty() || !running_refs.is_empty() {
+                let epoch = Some(self.last_session_epoch);
+                if !stopped_refs.is_empty()
+                    && let Err(e) = self.client.start_refs(&stopped_refs, epoch)
                 {
                     self.set_error(e);
                 }
-                if !running_ids.is_empty()
-                    && let Err(e) = self.client.stop(&running_ids)
+                if !running_refs.is_empty()
+                    && let Err(e) = self.client.stop_refs(&running_refs, epoch)
                 {
                     self.set_error(e);
                 }
                 self.selected.clear();
             }
-        } else if b.remove.matches(code, mods) {
-            if !self.target_ids().is_empty() {
-                self.modal = Some(Modal::Confirm(Confirm::Remove));
-            }
-        } else if b.delete.matches(code, mods) {
-            if !self.target_ids().is_empty() {
-                self.modal = Some(Modal::Confirm(Confirm::DeleteFiles));
+        } else if b.remove.matches(code, mods) || b.delete.matches(code, mods) {
+            let kind = if b.delete.matches(code, mods) {
+                Confirm::DeleteFiles
+            } else {
+                Confirm::Remove
+            };
+            let targets = self.target_refs();
+            if targets.iter().any(|r| matches!(r, TorrentRef::Id(_))) {
+                self.set_error("cannot remove torrent: missing hashString");
+            } else if !targets.is_empty() {
+                self.modal = Some(Modal::Confirm { kind, targets });
             }
         } else if b.add.matches(code, mods) {
             self.modal = Some(Modal::AddUrl(String::new()));
         } else if b.change_location.matches(code, mods) {
-            if !self.target_ids().is_empty() {
+            let targets = self.target_refs();
+            if targets.iter().any(|r| matches!(r, TorrentRef::Id(_))) {
+                self.set_error("cannot move torrent: missing hashString");
+            } else if !targets.is_empty() {
                 // If only one torrent is selected, pre-fill its current location.
                 let mut initial_loc = String::new();
-                let ids = self.target_ids();
-                if ids.len() == 1
-                    && let Some(t) = self.torrents.iter().find(|t| t.id == ids[0])
+                if targets.len() == 1
+                    && let Some(t) = self.filtered_get(self.cursor)
+                    && self.selected.is_empty()
+                {
+                    initial_loc = t.download_dir.clone();
+                } else if targets.len() == 1
+                    && let Some(&first_idx) = self.selected.first()
+                    && let Some(t) = self.filtered_get(first_idx)
                 {
                     initial_loc = t.download_dir.clone();
                 }
-                self.modal = Some(Modal::ChangeLocation(initial_loc));
+                self.modal = Some(Modal::ChangeLocation {
+                    location: initial_loc,
+                    targets,
+                });
             }
         } else if b.reannounce.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.reannounce(&ids) {
+            if let Err(e) = self
+                .client
+                .reannounce_refs(&targets, Some(self.last_session_epoch))
+            {
                 self.set_error(e);
             }
             self.selected.clear();
         } else if b.verify.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.verify(&ids) {
+            if let Err(e) = self
+                .client
+                .verify_refs(&targets, Some(self.last_session_epoch))
+            {
                 self.set_error(e);
             }
             self.selected.clear();
         } else if b.queue_up.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.queue_move("queue-move-up", &ids) {
+            if let Err(e) = self.client.queue_move_refs(
+                "queue-move-up",
+                &targets,
+                Some(self.last_session_epoch),
+            ) {
                 self.set_error(e);
             }
         } else if b.queue_down.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.queue_move("queue-move-down", &ids) {
+            if let Err(e) = self.client.queue_move_refs(
+                "queue-move-down",
+                &targets,
+                Some(self.last_session_epoch),
+            ) {
                 self.set_error(e);
             }
         } else if b.filter.matches(code, mods) {
@@ -296,20 +316,27 @@ impl AppHandlers for App {
             self.torrents = list;
             self.rebuild_filter();
         } else if b.edit_labels.matches(code, mods) {
-            let visible = self.filtered_torrents();
-            if let Some(t) = visible.get(self.cursor) {
+            let targets = self.target_refs();
+            if targets.iter().any(|r| matches!(r, TorrentRef::Id(_))) {
+                self.set_error("cannot edit labels: missing hashString");
+            } else if let Some(t) = self.filtered_get(self.cursor) {
                 self.label_input = t.labels.join(", ");
+                self.label_targets = targets;
                 self.label_editing = true;
             }
         } else if b.sequential.matches(code, mods) {
-            let ids = self.target_ids();
-            if !ids.is_empty() {
-                let any_sequential = self
-                    .torrents
-                    .iter()
-                    .filter(|t| ids.contains(&t.id))
-                    .any(|t| t.sequential_download);
-                if let Err(e) = self.client.set_sequential(&ids, !any_sequential) {
+            let mut targets: Vec<TorrentRef> = Vec::new();
+            let mut any_sequential = false;
+            for t in targeted_torrents(self) {
+                any_sequential |= t.sequential_download;
+                targets.push(TorrentRef::from_torrent(t));
+            }
+            if !targets.is_empty() {
+                if let Err(e) = self.client.set_sequential_refs(
+                    &targets,
+                    !any_sequential,
+                    Some(self.last_session_epoch),
+                ) {
                     self.set_error(e);
                 }
                 self.selected.clear();
@@ -378,12 +405,11 @@ impl AppHandlers for App {
                     }
                     self.modal = None;
                 }
-                Some(Modal::ChangeLocation(location)) => {
+                Some(Modal::ChangeLocation { location, targets }) => {
                     let location = location.trim().to_string();
-                    if !location.is_empty() {
-                        let ids = self.target_ids();
+                    if !location.is_empty() && !targets.is_empty() {
                         // we move the files by default when changing location from UI
-                        if let Err(e) = self.client.set_location(&ids, &location, true) {
+                        if let Err(e) = self.client.set_location_refs(&targets, &location, true) {
                             self.set_error(e);
                         }
                         self.selected.clear();
@@ -404,7 +430,9 @@ impl AppHandlers for App {
                 }) => {
                     location.pop();
                 }
-                Some(Modal::ChangeLocation(ref mut location)) => {
+                Some(Modal::ChangeLocation {
+                    ref mut location, ..
+                }) => {
                     location.pop();
                 }
                 _ => {}
@@ -418,7 +446,9 @@ impl AppHandlers for App {
                 }) => {
                     location.push(c);
                 }
-                Some(Modal::ChangeLocation(ref mut location)) => {
+                Some(Modal::ChangeLocation {
+                    ref mut location, ..
+                }) => {
                     location.push(c);
                 }
                 _ => {}
@@ -428,11 +458,11 @@ impl AppHandlers for App {
                 // complete_location (which needs &mut self) without a borrow conflict.
                 let location_completion: Option<String> = if matches!(
                     self.modal,
-                    Some(Modal::AddLocation { .. }) | Some(Modal::ChangeLocation(_))
+                    Some(Modal::AddLocation { .. }) | Some(Modal::ChangeLocation { .. })
                 ) {
                     let current = match &self.modal {
                         Some(Modal::AddLocation { location, .. })
-                        | Some(Modal::ChangeLocation(location)) => location.clone(),
+                        | Some(Modal::ChangeLocation { location, .. }) => location.clone(),
                         _ => unreachable!(),
                     };
                     self.complete_location(&current)
@@ -449,7 +479,9 @@ impl AppHandlers for App {
                     Some(Modal::AddLocation {
                         ref mut location, ..
                     })
-                    | Some(Modal::ChangeLocation(ref mut location)) => {
+                    | Some(Modal::ChangeLocation {
+                        ref mut location, ..
+                    }) => {
                         if let Some(completed) = location_completion {
                             *location = completed;
                         }
@@ -556,15 +588,15 @@ impl AppHandlers for App {
     }
 
     fn handle_label_input(&mut self) {
-        let ids = self.target_ids();
-        if !ids.is_empty() {
+        let targets = std::mem::take(&mut self.label_targets);
+        if !targets.is_empty() {
             let labels: Vec<String> = self
                 .label_input
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            if let Err(e) = self.client.set_labels(&ids, &labels) {
+            if let Err(e) = self.client.set_labels_refs(&targets, &labels) {
                 self.set_error(e);
             } else {
                 self.refresh_torrents();
@@ -577,7 +609,10 @@ impl AppHandlers for App {
     fn handle_files_key(&mut self, key: KeyEvent) {
         if matches!(
             self.modal,
-            Some(Modal::Confirm(Confirm::DeleteFileFromDisk))
+            Some(Modal::Confirm {
+                kind: Confirm::DeleteFileFromDisk,
+                ..
+            })
         ) {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -643,10 +678,16 @@ impl AppHandlers for App {
         } else if b.toggle_wanted.matches(code, mods) {
             self.toggle_file_wanted();
         } else if b.delete.matches(code, mods) {
-            self.modal = Some(Modal::Confirm(Confirm::DeleteFileFromDisk));
+            self.modal = Some(Modal::Confirm {
+                kind: Confirm::DeleteFileFromDisk,
+                targets: Vec::new(),
+            });
         } else if b.reannounce.matches(code, mods)
             && let Some(t) = &self.detail_torrent
-            && let Err(e) = self.client.reannounce(&[t.id])
+            && let Err(e) = self.client.reannounce_refs(
+                &[TorrentRef::from_torrent(t)],
+                Some(self.last_session_epoch),
+            )
         {
             self.set_error(e);
         }
@@ -666,7 +707,10 @@ impl AppHandlers for App {
             self.view = View::Files;
         } else if b.reannounce.matches(code, mods)
             && let Some(t) = &self.detail_torrent
-            && let Err(e) = self.client.reannounce(&[t.id])
+            && let Err(e) = self.client.reannounce_refs(
+                &[TorrentRef::from_torrent(t)],
+                Some(self.last_session_epoch),
+            )
         {
             self.set_error(e);
         }
@@ -713,6 +757,32 @@ impl AppHandlers for App {
             View::Rsync => self.handle_rsync_key(key),
         }
     }
+}
+
+fn targeted_torrents(app: &App) -> Vec<&Torrent> {
+    if app.selected.is_empty() {
+        app.filtered_get(app.cursor).into_iter().collect()
+    } else {
+        app.selected
+            .iter()
+            .filter_map(|&i| app.filtered_get(i))
+            .collect()
+    }
+}
+
+/// Fetches the torrent under the cursor by `hashString`; failures become the visible error.
+fn fetch_detail_at_cursor(app: &mut App) -> Option<Torrent> {
+    let hash = app.filtered_get(app.cursor)?.hash_string.clone();
+    if hash.is_empty() {
+        app.set_error("cannot open torrent: missing hashString");
+        return None;
+    }
+    match app.client.get_torrent_by_hash(&hash, TORRENT_DETAIL_FIELDS) {
+        Ok(Some(torrent)) => return Some(torrent),
+        Ok(None) => app.set_error("torrent not found"),
+        Err(e) => app.set_error(e),
+    }
+    None
 }
 
 #[cfg(test)]

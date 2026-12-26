@@ -270,3 +270,23 @@ proptest! {
         let _ = parse_color(&s);
     }
 }
+
+#[test]
+fn default_paths_are_never_the_real_user_profile_in_tests() {
+    let path = config_path();
+    assert!(path.starts_with(std::env::temp_dir()), "{path:?}");
+    assert!(!path.starts_with(::dirs::config_dir().unwrap()), "{path:?}");
+
+    let mut cfg = Config::load();
+    cfg.connection.url = Some("http://saved.invalid/rpc".into());
+    cfg.save().unwrap();
+    assert_eq!(
+        Config::load_from(&path).connection.url,
+        cfg.connection.url,
+        "save must write the temporary file"
+    );
+
+    // Each test has its own profile, so parallel tests do not share a file.
+    let other = std::thread::spawn(config_path).join().unwrap();
+    assert_ne!(other, path);
+}

@@ -10,6 +10,7 @@ pub use handlers::AppHandlers;
 pub use navigation::AppNavigation;
 pub use refresh::AppRefresh;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -32,15 +33,28 @@ pub enum RefreshMsg {
     EventSnapshot(Result<Vec<Torrent>, String>),
     /// Notification that an event rule action execution finished.
     ActionComplete {
-        torrent_id: i64,
+        /// `hashString` of the torrent, the key of its event queue.
+        hash: String,
         #[allow(dead_code)]
         kind: crate::events::LifecycleEventKind,
         result: Result<crate::events::ActionProgress, crate::events::ActionFailure>,
     },
-    /// Periodic torrent list update from Transmission daemon.
-    Torrents(Result<Vec<Torrent>, String>),
+    /// Periodic torrent list update from Transmission daemon, tagged with session epoch and tracker presence.
+    Torrents {
+        result: Result<(Vec<Torrent>, u64), String>,
+        has_trackers: bool,
+    },
+    /// Incremental `recently-active` torrent list update from Transmission daemon.
+    TorrentsDelta {
+        result: Result<(TorrentsArgs, u64), String>,
+        has_trackers: bool,
+    },
     /// Periodic detail update for the active detail torrent.
-    Detail(Box<Result<Option<Torrent>, String>>),
+    Detail {
+        /// `hashString` that was requested; the user can open another torrent meanwhile.
+        hash: String,
+        result: Box<Result<Option<Torrent>, String>>,
+    },
     /// Session stats, free disk space, and default download directory update.
     Stats {
         stats: Option<SessionStats>,
@@ -90,11 +104,17 @@ pub enum Modal {
     /// Prompt for destination directory when adding a torrent.
     AddLocation { url: String, location: String },
     /// Prompt for moving/changing the location of existing torrent(s).
-    ChangeLocation(String),
+    ChangeLocation {
+        location: String,
+        targets: Vec<TorrentRef>,
+    },
     /// Filter input modal for searching or filtering torrents.
     Filter,
-    /// Action confirmation modal.
-    Confirm(Confirm),
+    /// Action confirmation modal with stable torrent refs captured when opened.
+    Confirm {
+        kind: Confirm,
+        targets: Vec<TorrentRef>,
+    },
     /// Authentication modal when Transmission returns HTTP 401.
     Auth {
         username: String,
@@ -193,6 +213,8 @@ pub struct App {
     pub torrents: Vec<Torrent>,
     /// Cursor index in the filtered torrent list.
     pub cursor: usize,
+    /// First visible row index in the torrent list viewport.
+    pub list_scroll: Cell<usize>,
     /// Set of selected indices in the filtered torrent list for multi-torrent operations.
     pub selected: BTreeSet<usize>,
     /// Active column used for sorting the torrent list.
@@ -204,6 +226,8 @@ pub struct App {
     pub label_editing: bool,
     /// Text buffer for editing comma-separated labels.
     pub label_input: String,
+    /// Stable torrent refs captured when label editing begins.
+    pub label_targets: Vec<TorrentRef>,
 
     /// Active modal dialog overlay, if any.
     pub modal: Option<Modal>,
@@ -242,6 +266,16 @@ pub struct App {
     refresh_rx: mpsc::Receiver<RefreshMsg>,
     /// Guard preventing concurrent periodic refresh threads.
     refresh_in_flight: bool,
+    /// True after a complete torrent list has been loaded; reset on gap, restart, or count mismatch.
+    have_full_snapshot: bool,
+    /// True when the cached full snapshot includes `trackerStats`.
+    have_tracker_data: bool,
+    /// Timestamp of the last successful full snapshot (not reset by delta syncs).
+    last_full_sync_at: Option<Instant>,
+    /// Client session epoch observed at the last full snapshot (detects daemon restarts).
+    last_session_epoch: u64,
+    /// Whether the UI needs to be redrawn on the next loop iteration.
+    pub dirty: bool,
     /// Guard preventing concurrent event snapshot poll threads.
     pub event_snapshot_in_flight: bool,
     /// Tracker observing torrent lifecycle transitions (added, started, finished).
@@ -286,11 +320,13 @@ impl App {
             help: None,
             torrents: Vec::new(),
             cursor: 0,
+            list_scroll: Cell::new(0),
             selected: BTreeSet::new(),
             sort_column: SortColumn::Queue,
             sort_ascending: true,
             label_editing: false,
             label_input: String::new(),
+            label_targets: Vec::new(),
             modal: None,
             filter_input: String::new(),
             filtered_indices: Vec::new(),
@@ -308,6 +344,11 @@ impl App {
             refresh_tx,
             refresh_rx,
             refresh_in_flight: false,
+            have_full_snapshot: false,
+            have_tracker_data: false,
+            last_full_sync_at: None,
+            last_session_epoch: 0,
+            dirty: true,
             pending_url_save: None,
             pending_credentials_save: None,
             location_dir_cache: None,
@@ -345,6 +386,33 @@ impl App {
         self.daemon_host().is_some_and(|(_, is_local)| is_local)
     }
 
+    /// Handles a single crossterm event and marks the UI dirty when redraw is needed.
+    pub(crate) fn handle_event(&mut self, ev: Event) {
+        match ev {
+            Event::Key(key) if key.kind == event::KeyEventKind::Press => {
+                self.handle_key(key);
+                self.dirty = true;
+            }
+            Event::Resize(_, _) => {
+                self.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Redraws the terminal only when `self.dirty` is set, clearing the flag afterward.
+    pub(crate) fn draw_if_dirty<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+    ) -> Result<bool, B::Error> {
+        if !self.dirty {
+            return Ok(false);
+        }
+        terminal.draw(|f| ui::draw(f, self))?;
+        self.dirty = false;
+        Ok(true)
+    }
+
     pub fn run(mut self, mut terminal: DefaultTerminal) -> std::io::Result<()> {
         self.trigger_refresh();
 
@@ -353,18 +421,15 @@ impl App {
 
         loop {
             self.drain_results();
-            terminal.draw(|f| ui::draw(f, &self))?;
+            self.draw_if_dirty(&mut terminal)?;
 
             if !self.running {
                 break;
             }
 
             let timeout = tick_rate.saturating_sub(last_tick.elapsed());
-            if event::poll(timeout)?
-                && let Event::Key(key) = event::read()?
-                && key.kind == event::KeyEventKind::Press
-            {
-                self.handle_key(key);
+            if event::poll(timeout)? {
+                self.handle_event(event::read()?);
             }
 
             if last_tick.elapsed() >= tick_rate {
@@ -410,6 +475,32 @@ fn is_safe_relative_path(name: &str) -> bool {
 mod tests;
 
 impl App {
+    /// Returns true if any automation event rule is configured.
+    pub fn has_event_rules(&self) -> bool {
+        !self.events.on_torrent_added.is_empty()
+            || !self.events.on_download_started.is_empty()
+            || !self.events.on_download_finished.is_empty()
+    }
+
+    /// Returns true if any automation event rule filters by tracker.
+    pub fn has_tracker_event_rule(&self) -> bool {
+        self.events
+            .on_torrent_added
+            .iter()
+            .chain(self.events.on_download_started.iter())
+            .chain(self.events.on_download_finished.iter())
+            .any(|r| r.require_tracker.is_some())
+    }
+
+    /// Returns true if the active filter or any event rule requires `trackerStats`.
+    pub fn needs_tracker_data(&self) -> bool {
+        self.filter_input
+            .trim()
+            .to_lowercase()
+            .starts_with("tracker:")
+            || self.has_tracker_event_rule()
+    }
+
     /// Evaluates a new torrent snapshot against compiled event rules and enqueues matching actions.
     pub fn process_event_snapshot(&mut self, torrents: &[Torrent]) {
         for (torrent, kind) in self.lifecycle_tracker.observe(torrents) {
@@ -456,7 +547,7 @@ impl App {
                     batch.current_labels,
                 );
                 let _ = tx.send(RefreshMsg::ActionComplete {
-                    torrent_id: batch.torrent.id,
+                    hash: batch.torrent.hash_string,
                     kind: batch.kind,
                     result,
                 });

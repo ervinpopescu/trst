@@ -45,7 +45,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     match &app.modal {
-        Some(Modal::Confirm(c)) => draw_confirm(f, *c, f.area()),
+        Some(Modal::Confirm { kind, .. }) => draw_confirm(f, app, *kind, f.area()),
         Some(Modal::AddUrl(s)) => {
             let suggestions = if s.starts_with('/') || s.starts_with("./") || s.starts_with("~/") {
                 Some(util::get_torrent_file_suggestions(s))
@@ -70,7 +70,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 Some(suggestions),
             )
         }
-        Some(Modal::ChangeLocation(location)) => {
+        Some(Modal::ChangeLocation { location, .. }) => {
             let suggestions = location_suggestions(location, app);
             draw_input(
                 f,
@@ -151,13 +151,19 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_confirm(f: &mut Frame, confirm: Confirm, area: Rect) {
+fn draw_confirm(f: &mut Frame, app: &App, confirm: Confirm, area: Rect) {
     let msg = match confirm {
-        Confirm::Remove => "Remove torrent? (y/N)",
-        Confirm::DeleteFiles => "Remove torrent AND delete files? (y/N)",
-        Confirm::DeleteFileFromDisk => "Delete selected file(s) from disk? (y/N)",
+        Confirm::Remove => "Remove torrent? (y/N)".to_string(),
+        Confirm::DeleteFiles => "Remove torrent AND delete files? (y/N)".to_string(),
+        Confirm::DeleteFileFromDisk => {
+            let name = app.detail_torrent.as_ref().map_or("", |t| t.name.as_str());
+            format!(
+                "Delete selected file(s) of \"{}\" from disk? (y/N)",
+                truncate_input(name, 30)
+            )
+        }
     };
-    draw_centered_popup(f, msg, area);
+    draw_centered_popup(f, &msg, area);
 }
 
 pub(crate) fn truncate_input(input: &str, max_len: usize) -> String {

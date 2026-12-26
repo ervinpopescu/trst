@@ -1,4 +1,5 @@
 use super::truncate_input;
+use crate::protocol::TorrentRef;
 
 #[test]
 fn ascii_shorter_than_max_returned_as_is() {
@@ -133,7 +134,10 @@ fn test_draw_status_bar_with_stats_and_error() {
 #[test]
 fn test_draw_modal_confirm_remove() {
     let mut app = make_app();
-    app.modal = Some(Modal::Confirm(Confirm::Remove));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::Remove,
+        targets: vec![TorrentRef::Id(1)],
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
 }
@@ -141,7 +145,10 @@ fn test_draw_modal_confirm_remove() {
 #[test]
 fn test_draw_modal_confirm_delete_files() {
     let mut app = make_app();
-    app.modal = Some(Modal::Confirm(Confirm::DeleteFiles));
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::DeleteFiles,
+        targets: vec![TorrentRef::Id(1)],
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
 }
@@ -149,9 +156,25 @@ fn test_draw_modal_confirm_delete_files() {
 #[test]
 fn test_draw_modal_confirm_delete_file_from_disk() {
     let mut app = make_app();
-    app.modal = Some(Modal::Confirm(Confirm::DeleteFileFromDisk));
+    app.view = View::Files;
+    app.detail_torrent = Some(Torrent {
+        name: "alpha".into(),
+        ..Default::default()
+    });
+    app.modal = Some(Modal::Confirm {
+        kind: Confirm::DeleteFileFromDisk,
+        targets: Vec::new(),
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("Delete selected file(s) of \"alpha\" from disk? (y/N)"));
 }
 
 #[test]
@@ -202,7 +225,10 @@ fn test_draw_modal_add_location_with_completions() {
 #[test]
 fn test_draw_modal_change_location() {
     let mut app = make_app();
-    app.modal = Some(Modal::ChangeLocation("/tmp/new".into()));
+    app.modal = Some(Modal::ChangeLocation {
+        location: "/tmp/new".into(),
+        targets: vec![TorrentRef::Id(1)],
+    });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
 }

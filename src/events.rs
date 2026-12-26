@@ -1,6 +1,6 @@
 use crate::client::TransmissionClient;
-use crate::protocol::{FilePriority, TORRENT_DETAIL_FIELDS, Torrent};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use crate::protocol::{FilePriority, TORRENT_DETAIL_FIELDS, Torrent, TorrentRef};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 #[derive(Clone)]
 pub enum CompiledAction {
@@ -143,24 +143,25 @@ pub fn matches_compiled_rule(t: &Torrent, rule: &CompiledRule) -> bool {
 }
 
 pub trait ActionBackend: Send + Sync {
-    fn set_sequential(&self, id: i64, enabled: bool) -> Result<(), String>;
-    fn get_detail(&self, id: i64) -> Result<Option<Torrent>, String>;
+    fn set_sequential(&self, hash: &str, enabled: bool) -> Result<(), String>;
+    fn get_detail(&self, hash: &str) -> Result<Option<Torrent>, String>;
     fn set_file_priorities(
         &self,
-        id: i64,
+        hash: &str,
         priorities: &[(usize, FilePriority)],
     ) -> Result<(), String>;
-    fn set_labels(&self, id: i64, labels: &[String]) -> Result<(), String>;
-    fn set_location(&self, id: i64, path: &str) -> Result<(), String>;
+    fn set_labels(&self, hash: &str, labels: &[String]) -> Result<(), String>;
+    fn set_location(&self, hash: &str, path: &str) -> Result<(), String>;
     fn run_command(&self, command: &str, args: &[String]) -> Result<(), String>;
-    fn stop(&self, id: i64) -> Result<(), String>;
-    fn start(&self, id: i64) -> Result<(), String>;
-    fn remove(&self, id: i64, delete_local_data: bool) -> Result<(), String>;
+    fn stop(&self, hash: &str) -> Result<(), String>;
+    fn start(&self, hash: &str) -> Result<(), String>;
+    fn remove(&self, hash: &str, delete_local_data: bool) -> Result<(), String>;
 }
 
 pub fn substitute_torrent_vars(value: &str, torrent: &Torrent, current_dir: &str) -> String {
     value
         .replace("{id}", &torrent.id.to_string())
+        .replace("{hash}", &torrent.hash_string)
         .replace("{name}", &torrent.name)
         .replace("{dir}", current_dir)
 }
@@ -198,7 +199,18 @@ pub fn execute_compiled_actions_resumable(
         current_dir,
         current_labels,
     };
-    let detail = match backend.get_detail(torrent.id) {
+    if torrent.hash_string.is_empty() {
+        return Err(ActionFailure {
+            progress,
+            kind: ActionFailureKind::MissingTorrent,
+            error: format!(
+                "cannot run event actions for torrent {}: missing hashString",
+                torrent.id
+            ),
+        });
+    }
+    let hash = torrent.hash_string.as_str();
+    let detail = match backend.get_detail(hash) {
         Ok(Some(detail)) => detail,
         Ok(None) => {
             return Err(ActionFailure {
@@ -215,6 +227,11 @@ pub fn execute_compiled_actions_resumable(
             });
         }
     };
+    // Templates use the current ID, but the name that the rule matched: a later name is unchecked.
+    let vars = Torrent {
+        id: detail.id,
+        ..torrent.clone()
+    };
     let mut current_dir = progress
         .current_dir
         .take()
@@ -226,9 +243,7 @@ pub fn execute_compiled_actions_resumable(
 
     for (index, action) in actions.iter().enumerate().skip(start_action) {
         let result = match action {
-            CompiledAction::SetSequential { enabled } => {
-                backend.set_sequential(torrent.id, *enabled)
-            }
+            CompiledAction::SetSequential { enabled } => backend.set_sequential(hash, *enabled),
             CompiledAction::PrioritizeFiles {
                 first_alphabetical,
                 pattern,
@@ -258,7 +273,7 @@ pub fn execute_compiled_actions_resumable(
                 if changes.is_empty() {
                     Ok(())
                 } else {
-                    backend.set_file_priorities(torrent.id, &changes)
+                    backend.set_file_priorities(hash, &changes)
                 }
             }
             CompiledAction::SetLabels { labels } => {
@@ -268,27 +283,27 @@ pub fn execute_compiled_actions_resumable(
                         merged.push(label.clone());
                     }
                 }
-                backend.set_labels(torrent.id, &merged).map(|()| {
+                backend.set_labels(hash, &merged).map(|()| {
                     current_labels = merged;
                 })
             }
             CompiledAction::SetLocation { path } => {
-                let path = substitute_torrent_vars(path, torrent, &current_dir);
-                backend.set_location(torrent.id, &path).map(|()| {
+                let path = substitute_torrent_vars(path, &vars, &current_dir);
+                backend.set_location(hash, &path).map(|()| {
                     current_dir = path;
                 })
             }
             CompiledAction::Execute { command, args } => {
                 let args = args
                     .iter()
-                    .map(|arg| substitute_torrent_vars(arg, torrent, &current_dir))
+                    .map(|arg| substitute_torrent_vars(arg, &vars, &current_dir))
                     .collect::<Vec<_>>();
                 backend.run_command(command, &args)
             }
-            CompiledAction::Stop => backend.stop(torrent.id),
-            CompiledAction::Start => backend.start(torrent.id),
+            CompiledAction::Stop => backend.stop(hash),
+            CompiledAction::Start => backend.start(hash),
             CompiledAction::Remove { delete_local_data } => {
-                backend.remove(torrent.id, *delete_local_data)
+                backend.remove(hash, *delete_local_data)
             }
         };
         if let Err(error) = result {
@@ -346,31 +361,34 @@ impl LifecycleState {
 #[derive(Default)]
 pub struct LifecycleTracker {
     initialized: bool,
-    previous: BTreeMap<i64, LifecycleState>,
+    /// Keyed by `hashString`: numeric IDs are reused after a daemon restart.
+    previous: HashMap<String, LifecycleState>,
 }
 
 impl LifecycleTracker {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Compares a snapshot with the previous one. Rows without `hashString` are skipped.
     pub fn observe(&mut self, torrents: &[Torrent]) -> Vec<(Torrent, LifecycleEventKind)> {
+        let hashed = || torrents.iter().filter(|t| !t.hash_string.is_empty());
         if !self.initialized {
-            self.previous = torrents
-                .iter()
-                .map(|torrent| (torrent.id, LifecycleState::from_torrent(torrent)))
+            self.previous = hashed()
+                .map(|t| (t.hash_string.clone(), LifecycleState::from_torrent(t)))
                 .collect();
             self.initialized = true;
             return Vec::new();
         }
 
-        let current_ids: BTreeSet<_> = torrents.iter().map(|torrent| torrent.id).collect();
-        self.previous.retain(|id, _| current_ids.contains(id));
         let mut events = Vec::new();
+        let mut seen = 0;
 
-        for torrent in torrents {
+        for torrent in hashed() {
+            seen += 1;
             let current = LifecycleState::from_torrent(torrent);
-            match self.previous.get(&torrent.id).copied() {
+            match self.previous.get_mut(&torrent.hash_string) {
                 None => {
+                    self.previous.insert(torrent.hash_string.clone(), current);
                     events.push((torrent.clone(), LifecycleEventKind::Added));
                     if current.active || current.complete {
                         events.push((torrent.clone(), LifecycleEventKind::DownloadStarted));
@@ -379,7 +397,8 @@ impl LifecycleTracker {
                         events.push((torrent.clone(), LifecycleEventKind::DownloadFinished));
                     }
                 }
-                Some(previous) => {
+                Some(state) => {
+                    let previous = std::mem::replace(state, current);
                     let started = !previous.active && current.active;
                     let finished = !previous.complete && current.complete;
                     if started || (finished && !previous.active && !current.active) {
@@ -390,7 +409,13 @@ impl LifecycleTracker {
                     }
                 }
             }
-            self.previous.insert(torrent.id, current);
+        }
+
+        // Every current row is in `previous` now, so a larger map holds removed torrents.
+        if self.previous.len() != seen {
+            let current: HashSet<_> = hashed().map(|t| t.hash_string.as_str()).collect();
+            self.previous
+                .retain(|hash, _| current.contains(hash.as_str()));
         }
 
         events
@@ -415,7 +440,8 @@ struct TorrentEventQueue {
 
 #[derive(Default)]
 pub struct EventScheduler {
-    queues: BTreeMap<i64, TorrentEventQueue>,
+    /// Keyed by `hashString`: numeric IDs are reused after a daemon restart.
+    queues: BTreeMap<String, TorrentEventQueue>,
 }
 
 impl EventScheduler {
@@ -424,7 +450,7 @@ impl EventScheduler {
     }
     pub fn enqueue(&mut self, batch: EventBatch) {
         self.queues
-            .entry(batch.torrent.id)
+            .entry(batch.torrent.hash_string.clone())
             .or_default()
             .pending
             .push_back(batch);
@@ -443,8 +469,8 @@ impl EventScheduler {
         ready
     }
 
-    pub fn complete(&mut self, torrent_id: i64, succeeded: bool, progress: ActionProgress) {
-        if let Some(queue) = self.queues.get_mut(&torrent_id) {
+    pub fn complete(&mut self, hash: &str, succeeded: bool, progress: ActionProgress) {
+        if let Some(queue) = self.queues.get_mut(hash) {
             queue.running = false;
             if succeeded {
                 queue.pending.pop_front();
@@ -458,37 +484,50 @@ impl EventScheduler {
             .retain(|_, queue| queue.running || !queue.pending.is_empty());
     }
 
-    pub fn fail(&mut self, torrent_id: i64, failure: ActionFailure) {
+    pub fn fail(&mut self, hash: &str, failure: ActionFailure) {
         if failure.kind == ActionFailureKind::MissingTorrent {
-            self.queues.remove(&torrent_id);
+            self.queues.remove(hash);
         } else {
-            self.complete(torrent_id, false, failure.progress);
+            self.complete(hash, false, failure.progress);
         }
     }
 }
+fn require_hash(hash: &str) -> Result<TorrentRef, String> {
+    if hash.is_empty() {
+        Err("cannot run event action: missing hashString".into())
+    } else {
+        Ok(TorrentRef::Hash(hash.to_string()))
+    }
+}
+
 impl ActionBackend for TransmissionClient {
-    fn set_sequential(&self, id: i64, enabled: bool) -> Result<(), String> {
-        TransmissionClient::set_sequential(self, &[id], enabled)
+    fn set_sequential(&self, hash: &str, enabled: bool) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::set_sequential_refs(self, &[target], enabled, None)
     }
 
-    fn get_detail(&self, id: i64) -> Result<Option<Torrent>, String> {
-        TransmissionClient::get_torrent(self, id, TORRENT_DETAIL_FIELDS)
+    fn get_detail(&self, hash: &str) -> Result<Option<Torrent>, String> {
+        require_hash(hash)?;
+        TransmissionClient::get_torrent_by_hash(self, hash, TORRENT_DETAIL_FIELDS)
     }
 
     fn set_file_priorities(
         &self,
-        id: i64,
+        hash: &str,
         priorities: &[(usize, FilePriority)],
     ) -> Result<(), String> {
-        TransmissionClient::set_file_priorities(self, id, priorities)
+        let target = require_hash(hash)?;
+        TransmissionClient::set_file_priorities_refs(self, &[target], priorities)
     }
 
-    fn set_labels(&self, id: i64, labels: &[String]) -> Result<(), String> {
-        TransmissionClient::set_labels(self, &[id], labels)
+    fn set_labels(&self, hash: &str, labels: &[String]) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::set_labels_refs(self, &[target], labels)
     }
 
-    fn set_location(&self, id: i64, path: &str) -> Result<(), String> {
-        TransmissionClient::set_location(self, &[id], path, true)
+    fn set_location(&self, hash: &str, path: &str) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::set_location_refs(self, &[target], path, true)
     }
 
     fn run_command(&self, command: &str, args: &[String]) -> Result<(), String> {
@@ -503,15 +542,19 @@ impl ActionBackend for TransmissionClient {
         }
     }
 
-    fn stop(&self, id: i64) -> Result<(), String> {
-        TransmissionClient::stop(self, &[id])
-    }
-    fn start(&self, id: i64) -> Result<(), String> {
-        TransmissionClient::start(self, &[id])
+    fn stop(&self, hash: &str) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::stop_refs(self, &[target], None)
     }
 
-    fn remove(&self, id: i64, delete_local_data: bool) -> Result<(), String> {
-        TransmissionClient::remove(self, &[id], delete_local_data)
+    fn start(&self, hash: &str) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::start_refs(self, &[target], None)
+    }
+
+    fn remove(&self, hash: &str, delete_local_data: bool) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::remove_refs(self, &[target], delete_local_data)
     }
 }
 

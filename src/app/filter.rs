@@ -6,6 +6,12 @@ pub trait AppFilter {
     /// Returns references to the torrents currently visible under active filter criteria.
     fn filtered_torrents(&self) -> Vec<&Torrent>;
 
+    /// Returns the number of torrents currently visible without allocating.
+    fn filtered_len(&self) -> usize;
+
+    /// Returns the torrent at a visible index without allocating.
+    fn filtered_get(&self, visible_idx: usize) -> Option<&Torrent>;
+
     /// Rebuilds the list of filtered indices based on the active filter input text.
     ///
     /// Supports prefix filters:
@@ -25,6 +31,16 @@ impl AppFilter for App {
             .iter()
             .filter_map(|&i| self.torrents.get(i))
             .collect()
+    }
+
+    fn filtered_len(&self) -> usize {
+        self.filtered_indices.len()
+    }
+
+    fn filtered_get(&self, visible_idx: usize) -> Option<&Torrent> {
+        self.filtered_indices
+            .get(visible_idx)
+            .and_then(|&i| self.torrents.get(i))
     }
 
     fn rebuild_filter(&mut self) {

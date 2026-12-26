@@ -70,6 +70,16 @@ pub struct ScriptedServer {
 
 impl ScriptedServer {
     pub fn start(responses: Vec<Response>) -> Self {
+        let count = responses.len();
+        let mut responses = responses.into_iter();
+        Self::start_with(count, move |_| responses.next().expect("scripted response"))
+    }
+
+    /// Answers up to `count` requests with the response that `respond` builds for each one.
+    pub fn start_with(
+        count: usize,
+        mut respond: impl FnMut(&Request) -> Response + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind scripted server");
         let address = listener.local_addr().expect("scripted server address");
         listener
@@ -79,7 +89,7 @@ impl ScriptedServer {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread = thread::spawn(move || {
-            for response in responses {
+            for _ in 0..count {
                 let stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
@@ -96,6 +106,7 @@ impl ScriptedServer {
                     .set_nonblocking(false)
                     .expect("configure scripted request stream");
                 let request = read_request(stream.try_clone().expect("clone request stream"));
+                let response = respond(&request);
                 if tx.send(request).is_err() {
                     return;
                 }
@@ -114,6 +125,11 @@ impl ScriptedServer {
         self.requests
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("scripted request was not received")
+    }
+
+    /// Returns the requests received so far without waiting for more.
+    pub fn received(&self) -> Vec<Request> {
+        self.requests.try_iter().collect()
     }
 }
 
@@ -175,4 +191,102 @@ pub fn success(arguments: Value) -> Response {
         "result": "success",
         "arguments": arguments,
     }))
+}
+
+pub const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// Daemon that restarted as session `sid-2`: numeric ID 7 was torrent A and is
+/// now torrent B, and A has ID 9. Mutations succeed; requests stay recorded.
+pub fn restarted_daemon(dir_a: &str, dir_b: &str) -> ScriptedServer {
+    let row = |id: i64, hash: &str, name: &str, dir: &str| {
+        serde_json::json!({
+            "id": id, "hashString": hash, "name": name, "downloadDir": dir,
+            "files": [{"name": "data.bin", "length": 1}],
+            "fileStats": [{"wanted": true, "priority": 0}]
+        })
+    };
+    let a = row(9, HASH_A, "alpha", dir_a);
+    let b = row(7, HASH_B, "beta", dir_b);
+    ScriptedServer::start_with(32, move |request| {
+        if request
+            .headers
+            .get("x-transmission-session-id")
+            .map(String::as_str)
+            != Some("sid-2")
+        {
+            return Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2");
+        }
+        if request.method() != "torrent-get" {
+            return success(serde_json::json!({}));
+        }
+        let ids = &request.arguments()["ids"];
+        let torrents: Vec<_> = [&a, &b]
+            .into_iter()
+            .filter(|t| {
+                ids.as_array()
+                    .is_none_or(|ids| ids.contains(&t["id"]) || ids.contains(&t["hashString"]))
+            })
+            .collect();
+        success(serde_json::json!({ "torrents": torrents }))
+    })
+}
+
+/// Replaces the `dirs` crate in unit tests: each test thread has its own empty user profile.
+pub mod dirs {
+    use std::path::PathBuf;
+
+    thread_local! {
+        static PROFILE: tempfile::TempDir = tempfile::tempdir().expect("temporary user profile");
+    }
+
+    pub fn config_dir() -> Option<PathBuf> {
+        Some(PROFILE.with(|dir| dir.path().join("config")))
+    }
+
+    #[cfg(feature = "rsync")]
+    pub fn config_local_dir() -> Option<PathBuf> {
+        config_dir()
+    }
+
+    #[cfg(feature = "rsync")]
+    pub fn data_local_dir() -> Option<PathBuf> {
+        Some(PROFILE.with(|dir| dir.path().join("data")))
+    }
+}
+
+/// Replaces the `keyring` crate in unit tests: entries stay in the memory of this process.
+pub mod keyring {
+    pub use ::keyring::Error;
+    #[cfg(target_os = "linux")]
+    pub use ::keyring::{keyutils_persistent, set_default_credential_builder};
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    static ENTRIES: LazyLock<Mutex<HashMap<(String, String), String>>> =
+        LazyLock::new(Mutex::default);
+
+    pub struct Entry((String, String));
+
+    impl Entry {
+        pub fn new(service: &str, user: &str) -> Result<Self, Error> {
+            Ok(Self((service.into(), user.into())))
+        }
+
+        pub fn set_password(&self, password: &str) -> Result<(), Error> {
+            let mut entries = ENTRIES.lock().unwrap();
+            entries.insert(self.0.clone(), password.into());
+            Ok(())
+        }
+
+        pub fn get_password(&self) -> Result<String, Error> {
+            let entries = ENTRIES.lock().unwrap();
+            entries.get(&self.0).cloned().ok_or(Error::NoEntry)
+        }
+
+        pub fn delete_credential(&self) -> Result<(), Error> {
+            let mut entries = ENTRIES.lock().unwrap();
+            entries.remove(&self.0).map(|_| ()).ok_or(Error::NoEntry)
+        }
+    }
 }

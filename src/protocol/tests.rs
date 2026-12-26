@@ -273,3 +273,42 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn torrents_args_rejects_missing_or_non_positive_id() {
+    let missing_id = r#"{"torrents": [{}]}"#;
+    let err = serde_json::from_str::<TorrentsArgs>(missing_id).unwrap_err();
+    assert!(
+        err.to_string().contains("missing valid positive id"),
+        "unexpected error: {err}"
+    );
+
+    let zero_id = r#"{"torrents": [{"id": 0}]}"#;
+    let err = serde_json::from_str::<TorrentsArgs>(zero_id).unwrap_err();
+    assert!(err.to_string().contains("missing valid positive id"));
+
+    let neg_id = r#"{"torrents": [{"id": -5}]}"#;
+    let err = serde_json::from_str::<TorrentsArgs>(neg_id).unwrap_err();
+    assert!(err.to_string().contains("missing valid positive id"));
+
+    let ok = serde_json::from_str::<TorrentsArgs>(r#"{"torrents": [{"id": 1}], "removed": [2]}"#)
+        .unwrap();
+    assert_eq!(ok.torrents.len(), 1);
+    assert_eq!(ok.torrents[0].id, 1);
+    assert_eq!(ok.removed, vec![2]);
+}
+
+#[test]
+fn deserialize_torrents_with_limit_rejects_excess_rows() {
+    let json = r#"[{"id": 1}, {"id": 2}, {"id": 3}]"#;
+    let mut de = serde_json::Deserializer::from_str(json);
+    let err = deserialize_torrents_with_limit(&mut de, 2).unwrap_err();
+    assert!(
+        err.to_string().contains("exceeds maximum of 2"),
+        "unexpected error: {err}"
+    );
+
+    let mut de_ok = serde_json::Deserializer::from_str(json);
+    let ok = deserialize_torrents_with_limit(&mut de_ok, 3).unwrap();
+    assert_eq!(ok.len(), 3);
+}

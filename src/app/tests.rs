@@ -351,6 +351,7 @@ fn test_event_automation_process_event_snapshot() {
     // Added torrent
     let torrent1 = Torrent {
         id: 1,
+        hash_string: "a".repeat(40),
         name: "test1".into(),
         status: 0,
         percent_done: 0.0,
@@ -454,4 +455,57 @@ proptest! {
             assert!(result.ends_with('/'));
         }
     }
+}
+
+#[test]
+fn handle_event_marks_dirty_for_key_press_and_resize_only() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    app.dirty = false;
+
+    // Non-press key event and focus event must not trigger redraw.
+    app.handle_event(Event::Key(KeyEvent {
+        code: KeyCode::Char('j'),
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Release,
+        state: KeyEventState::empty(),
+    }));
+    app.handle_event(Event::FocusGained);
+    assert!(!app.dirty);
+
+    // Resize marks dirty.
+    app.handle_event(Event::Resize(120, 40));
+    assert!(app.dirty);
+
+    // Key press dispatches to handle_key and marks dirty.
+    app.dirty = false;
+    app.handle_event(Event::Key(KeyEvent {
+        code: KeyCode::Char('q'),
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::empty(),
+    }));
+    assert!(app.dirty);
+    assert!(!app.running);
+}
+
+#[test]
+fn draw_if_dirty_draws_once_and_skips_when_clean() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+    assert!(app.dirty);
+    assert!(app.draw_if_dirty(&mut terminal).unwrap());
+    assert!(!app.dirty);
+    assert!(!app.draw_if_dirty(&mut terminal).unwrap());
 }
