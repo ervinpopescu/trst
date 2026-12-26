@@ -351,6 +351,7 @@ fn test_event_automation_process_event_snapshot() {
     // Added torrent
     let torrent1 = Torrent {
         id: 1,
+        hash_string: "a".repeat(40),
         name: "test1".into(),
         status: 0,
         percent_done: 0.0,

@@ -156,12 +156,25 @@ fn test_draw_modal_confirm_delete_files() {
 #[test]
 fn test_draw_modal_confirm_delete_file_from_disk() {
     let mut app = make_app();
+    app.view = View::Files;
+    app.detail_torrent = Some(Torrent {
+        name: "alpha".into(),
+        ..Default::default()
+    });
     app.modal = Some(Modal::Confirm {
         kind: Confirm::DeleteFileFromDisk,
         targets: Vec::new(),
     });
     let mut term = make_terminal();
     term.draw(|f| super::draw(f, &app)).unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("Delete selected file(s) of \"alpha\" from disk? (y/N)"));
 }
 
 #[test]

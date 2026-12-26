@@ -33,7 +33,8 @@ pub enum RefreshMsg {
     EventSnapshot(Result<Vec<Torrent>, String>),
     /// Notification that an event rule action execution finished.
     ActionComplete {
-        torrent_id: i64,
+        /// `hashString` of the torrent, the key of its event queue.
+        hash: String,
         #[allow(dead_code)]
         kind: crate::events::LifecycleEventKind,
         result: Result<crate::events::ActionProgress, crate::events::ActionFailure>,
@@ -49,7 +50,11 @@ pub enum RefreshMsg {
         has_trackers: bool,
     },
     /// Periodic detail update for the active detail torrent.
-    Detail(Box<Result<Option<Torrent>, String>>),
+    Detail {
+        /// `hashString` that was requested; the user can open another torrent meanwhile.
+        hash: String,
+        result: Box<Result<Option<Torrent>, String>>,
+    },
     /// Session stats, free disk space, and default download directory update.
     Stats {
         stats: Option<SessionStats>,
@@ -542,7 +547,7 @@ impl App {
                     batch.current_labels,
                 );
                 let _ = tx.send(RefreshMsg::ActionComplete {
-                    torrent_id: batch.torrent.id,
+                    hash: batch.torrent.hash_string,
                     kind: batch.kind,
                     result,
                 });
