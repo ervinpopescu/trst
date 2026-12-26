@@ -6,6 +6,9 @@ pub trait AppNavigation {
     /// Returns the Transmission torrent IDs currently targeted by user selection or cursor position.
     fn target_ids(&self) -> Vec<i64>;
 
+    /// Returns stable `TorrentRef` values (hash when known, ID otherwise) for targeted torrents.
+    fn target_refs(&self) -> Vec<TorrentRef>;
+
     /// Returns the file indices targeted by file selection or file cursor position.
     fn file_target_indices(&self) -> Vec<usize>;
 
@@ -34,6 +37,19 @@ impl AppNavigation for App {
             self.selected
                 .iter()
                 .filter_map(|&i| visible.get(i).map(|t| t.id))
+                .collect()
+        }
+    }
+
+    fn target_refs(&self) -> Vec<TorrentRef> {
+        if self.selected.is_empty() {
+            self.filtered_get(self.cursor)
+                .map(|t| vec![TorrentRef::from_torrent(t)])
+                .unwrap_or_default()
+        } else {
+            self.selected
+                .iter()
+                .filter_map(|&i| self.filtered_get(i).map(TorrentRef::from_torrent))
                 .collect()
         }
     }

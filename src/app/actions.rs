@@ -110,8 +110,11 @@ impl AppActions for App {
             .map(|t| t.elapsed() >= Duration::from_secs(10))
             .unwrap_or(false)
         {
-            self.last_error = None;
+            let cleared = self.last_error.take().is_some();
             self.error_since = None;
+            if cleared {
+                self.dirty = true;
+            }
         }
     }
 
