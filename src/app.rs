@@ -93,11 +93,17 @@ pub enum Modal {
     /// Prompt for destination directory when adding a torrent.
     AddLocation { url: String, location: String },
     /// Prompt for moving/changing the location of existing torrent(s).
-    ChangeLocation { location: String, ids: Vec<i64> },
+    ChangeLocation {
+        location: String,
+        targets: Vec<TorrentRef>,
+    },
     /// Filter input modal for searching or filtering torrents.
     Filter,
-    /// Action confirmation modal with the targeted torrent IDs captured when opened.
-    Confirm { kind: Confirm, ids: Vec<i64> },
+    /// Action confirmation modal with stable torrent refs captured when opened.
+    Confirm {
+        kind: Confirm,
+        targets: Vec<TorrentRef>,
+    },
     /// Authentication modal when Transmission returns HTTP 401.
     Auth {
         username: String,
@@ -209,8 +215,8 @@ pub struct App {
     pub label_editing: bool,
     /// Text buffer for editing comma-separated labels.
     pub label_input: String,
-    /// Torrent IDs captured when label editing begins.
-    pub label_target_ids: Vec<i64>,
+    /// Stable torrent refs captured when label editing begins.
+    pub label_targets: Vec<TorrentRef>,
 
     /// Active modal dialog overlay, if any.
     pub modal: Option<Modal>,
@@ -253,6 +259,8 @@ pub struct App {
     have_full_snapshot: bool,
     /// Timestamp of the last successful full or delta sync.
     last_sync_at: Option<Instant>,
+    /// Client session epoch observed at the last full snapshot (detects daemon restarts).
+    last_session_epoch: u64,
     /// Whether the UI needs to be redrawn on the next loop iteration.
     pub dirty: bool,
     /// Guard preventing concurrent event snapshot poll threads.
@@ -305,7 +313,7 @@ impl App {
             sort_ascending: true,
             label_editing: false,
             label_input: String::new(),
-            label_target_ids: Vec::new(),
+            label_targets: Vec::new(),
             modal: None,
             filter_input: String::new(),
             filtered_indices: Vec::new(),
@@ -325,6 +333,7 @@ impl App {
             refresh_in_flight: false,
             have_full_snapshot: false,
             last_sync_at: None,
+            last_session_epoch: 0,
             dirty: true,
             pending_url_save: None,
             pending_credentials_save: None,

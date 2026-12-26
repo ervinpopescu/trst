@@ -283,8 +283,30 @@ pub struct FreeSpace {
     pub path: String,
 }
 
+/// Stable torrent identifier for Transmission RPC `ids` arguments.
+///
+/// Transmission reassigns numeric `id` values on daemon restart, whereas
+/// `hashString` remains stable. Prefer `Hash` whenever available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum TorrentRef {
+    Hash(String),
+    Id(i64),
+}
+
+impl TorrentRef {
+    pub fn from_torrent(t: &Torrent) -> Self {
+        if !t.hash_string.is_empty() {
+            Self::Hash(t.hash_string.clone())
+        } else {
+            Self::Id(t.id)
+        }
+    }
+}
+
 pub const TORRENT_LIST_FIELDS: &[&str] = &[
     "id",
+    "hashString",
     "name",
     "status",
     "totalSize",
@@ -303,6 +325,7 @@ pub const TORRENT_LIST_FIELDS: &[&str] = &[
 
 pub const TORRENT_LIST_FIELDS_WITH_TRACKERS: &[&str] = &[
     "id",
+    "hashString",
     "name",
     "status",
     "totalSize",

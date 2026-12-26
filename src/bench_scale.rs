@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::app::{App, AppFilter, AppRefresh, SortColumn};
 use crate::client::TransmissionClient;
 use crate::config::Config;
-use crate::protocol::{RpcResponse, TORRENT_LIST_FIELDS, Torrent};
+use crate::protocol::{TORRENT_LIST_FIELDS, Torrent};
 use crate::ui;
 
 struct MockState {
@@ -334,11 +334,10 @@ fn run_bench(count: usize, delay_ms: u64) {
     let mut parsed_torrents: Vec<Torrent> = Vec::new();
     for _ in 0..3 {
         let t0 = Instant::now();
-        let rpc: RpcResponse = serde_json::from_str(&full_json).expect("parse rpc");
-        let torrents: Vec<Torrent> =
-            serde_json::from_value(rpc.arguments["torrents"].clone()).expect("parse torrents");
+        let env: crate::protocol::RpcEnvelope<crate::protocol::TorrentsArgs> =
+            serde_json::from_str(&full_json).expect("parse rpc envelope");
         parse_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-        parsed_torrents = torrents;
+        parsed_torrents = env.arguments.torrents;
     }
 
     let reqs_before = state.requests.load(Ordering::Relaxed);
@@ -348,6 +347,15 @@ fn run_bench(count: usize, delay_ms: u64) {
     let client_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let client_reqs = state.requests.load(Ordering::Relaxed) - reqs_before;
     let client_bytes = state.resp_bytes.load(Ordering::Relaxed) - bytes_before;
+
+    let delta_reqs_before = state.requests.load(Ordering::Relaxed);
+    let delta_bytes_before = state.resp_bytes.load(Ordering::Relaxed);
+    let t0 = Instant::now();
+    let delta_res = client.get_torrents_delta(TORRENT_LIST_FIELDS);
+    let delta_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let delta_reqs = state.requests.load(Ordering::Relaxed) - delta_reqs_before;
+    let delta_bytes = state.resp_bytes.load(Ordering::Relaxed) - delta_bytes_before;
+    let delta_count = delta_res.as_ref().map(|d| d.torrents.len()).unwrap_or(0);
 
     let mut app = App::new(client, Config::default());
     app.torrents = parsed_torrents;
@@ -383,7 +391,7 @@ fn run_bench(count: usize, delay_ms: u64) {
     }
 
     println!(
-        "BASELINE count={count} delay_ms={delay_ms} full_json_mb={:.2} parse_2pass_ms={:.2} client_ok={} client_ms={:.2} client_reqs={client_reqs} client_bytes={client_bytes} sort_name_ms={:.2} filter_ms={:.2} draw_ms={:.2} rss_mb={:.1}",
+        "AFTER count={count} delay_ms={delay_ms} full_json_mb={:.2} parse_1pass_ms={:.2} client_ok={} client_ms={:.2} client_reqs={client_reqs} client_bytes={client_bytes} delta_count={delta_count} delta_ms={delta_ms:.2} delta_reqs={delta_reqs} delta_bytes={delta_bytes} sort_name_ms={:.2} filter_ms={:.2} draw_ms={:.2} rss_mb={:.1}",
         full_bytes as f64 / (1024.0 * 1024.0),
         median_ms(parse_ms),
         client_res.is_ok(),

@@ -92,7 +92,7 @@ impl AppHandlers for App {
                 KeyCode::Esc => {
                     self.label_editing = false;
                     self.label_input.clear();
-                    self.label_target_ids.clear();
+                    self.label_targets.clear();
                 }
                 KeyCode::Backspace => {
                     self.label_input.pop();
@@ -112,15 +112,15 @@ impl AppHandlers for App {
             }
             Some(Modal::Confirm {
                 kind: confirm @ (Confirm::Remove | Confirm::DeleteFiles),
-                ids,
+                targets,
             }) => {
                 let confirm = *confirm;
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        let ids = ids.clone();
+                        let targets = targets.clone();
                         let delete = matches!(confirm, Confirm::DeleteFiles);
-                        if !ids.is_empty()
-                            && let Err(e) = self.client.remove(&ids, delete)
+                        if !targets.is_empty()
+                            && let Err(e) = self.client.remove_refs(&targets, delete)
                         {
                             self.set_error(e);
                         }
@@ -228,36 +228,42 @@ impl AppHandlers for App {
                 self.selected.clear();
             }
         } else if b.remove.matches(code, mods) {
-            let ids = self.target_ids();
-            if !ids.is_empty() {
+            let targets = self.target_refs();
+            if !targets.is_empty() {
                 self.modal = Some(Modal::Confirm {
                     kind: Confirm::Remove,
-                    ids,
+                    targets,
                 });
             }
         } else if b.delete.matches(code, mods) {
-            let ids = self.target_ids();
-            if !ids.is_empty() {
+            let targets = self.target_refs();
+            if !targets.is_empty() {
                 self.modal = Some(Modal::Confirm {
                     kind: Confirm::DeleteFiles,
-                    ids,
+                    targets,
                 });
             }
         } else if b.add.matches(code, mods) {
             self.modal = Some(Modal::AddUrl(String::new()));
         } else if b.change_location.matches(code, mods) {
-            let ids = self.target_ids();
-            if !ids.is_empty() {
+            let targets = self.target_refs();
+            if !targets.is_empty() {
                 // If only one torrent is selected, pre-fill its current location.
                 let mut initial_loc = String::new();
-                if ids.len() == 1
-                    && let Some(t) = self.torrents.iter().find(|t| t.id == ids[0])
+                if targets.len() == 1
+                    && let Some(t) = self.filtered_get(self.cursor)
+                    && self.selected.is_empty()
+                {
+                    initial_loc = t.download_dir.clone();
+                } else if targets.len() == 1
+                    && let Some(&first_idx) = self.selected.first()
+                    && let Some(t) = self.filtered_get(first_idx)
                 {
                     initial_loc = t.download_dir.clone();
                 }
                 self.modal = Some(Modal::ChangeLocation {
                     location: initial_loc,
-                    ids,
+                    targets,
                 });
             }
         } else if b.reannounce.matches(code, mods) {
@@ -313,10 +319,10 @@ impl AppHandlers for App {
             self.torrents = list;
             self.rebuild_filter();
         } else if b.edit_labels.matches(code, mods) {
-            let visible = self.filtered_torrents();
-            if let Some(t) = visible.get(self.cursor) {
+            let targets = self.target_refs();
+            if let Some(t) = self.filtered_get(self.cursor) {
                 self.label_input = t.labels.join(", ");
-                self.label_target_ids = self.target_ids();
+                self.label_targets = targets;
                 self.label_editing = true;
             }
         } else if b.sequential.matches(code, mods) {
@@ -396,11 +402,11 @@ impl AppHandlers for App {
                     }
                     self.modal = None;
                 }
-                Some(Modal::ChangeLocation { location, ids }) => {
+                Some(Modal::ChangeLocation { location, targets }) => {
                     let location = location.trim().to_string();
-                    if !location.is_empty() && !ids.is_empty() {
+                    if !location.is_empty() && !targets.is_empty() {
                         // we move the files by default when changing location from UI
-                        if let Err(e) = self.client.set_location(&ids, &location, true) {
+                        if let Err(e) = self.client.set_location_refs(&targets, &location, true) {
                             self.set_error(e);
                         }
                         self.selected.clear();
@@ -579,15 +585,15 @@ impl AppHandlers for App {
     }
 
     fn handle_label_input(&mut self) {
-        let ids = std::mem::take(&mut self.label_target_ids);
-        if !ids.is_empty() {
+        let targets = std::mem::take(&mut self.label_targets);
+        if !targets.is_empty() {
             let labels: Vec<String> = self
                 .label_input
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            if let Err(e) = self.client.set_labels(&ids, &labels) {
+            if let Err(e) = self.client.set_labels_refs(&targets, &labels) {
                 self.set_error(e);
             } else {
                 self.refresh_torrents();
@@ -671,7 +677,7 @@ impl AppHandlers for App {
         } else if b.delete.matches(code, mods) {
             self.modal = Some(Modal::Confirm {
                 kind: Confirm::DeleteFileFromDisk,
-                ids: Vec::new(),
+                targets: Vec::new(),
             });
         } else if b.reannounce.matches(code, mods)
             && let Some(t) = &self.detail_torrent

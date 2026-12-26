@@ -226,6 +226,7 @@ impl AppRefresh for App {
         let default_dir = self.default_download_dir.clone();
         let need_dir = default_dir.is_none();
         let need_full = !self.have_full_snapshot
+            || self.client.session_epoch() != self.last_session_epoch
             || self
                 .last_sync_at
                 .is_none_or(|t| t.elapsed() >= FULL_RESYNC_GAP);
@@ -303,6 +304,7 @@ impl AppRefresh for App {
                     Ok(list) => {
                         replace_torrent_list(self, list);
                         self.have_full_snapshot = true;
+                        self.last_session_epoch = self.client.session_epoch();
                         self.last_sync_at = Some(Instant::now());
                         self.dirty = true;
                         self.last_error = None;
@@ -330,17 +332,23 @@ impl AppRefresh for App {
                 },
                 RefreshMsg::TorrentsDelta(result) => match result {
                     Ok(delta) => {
-                        let changed = apply_torrent_delta(self, delta);
-                        self.last_sync_at = Some(Instant::now());
-                        if self.last_error.take().is_some() {
-                            self.error_since = None;
-                            self.dirty = true;
-                        }
-                        if changed {
-                            self.dirty = true;
-                            if self.has_event_rules() {
-                                let torrents = self.torrents.clone();
-                                self.process_event_snapshot(&torrents);
+                        // If the daemon restarted mid-flight (new session ID), discard
+                        // the delta and force a full resync on the next tick.
+                        if self.client.session_epoch() != self.last_session_epoch {
+                            self.have_full_snapshot = false;
+                        } else {
+                            let changed = apply_torrent_delta(self, delta);
+                            self.last_sync_at = Some(Instant::now());
+                            if self.last_error.take().is_some() {
+                                self.error_since = None;
+                                self.dirty = true;
+                            }
+                            if changed {
+                                self.dirty = true;
+                                if self.has_event_rules() {
+                                    let torrents = self.torrents.clone();
+                                    self.process_event_snapshot(&torrents);
+                                }
                             }
                         }
                     }

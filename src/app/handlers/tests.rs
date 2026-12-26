@@ -138,7 +138,7 @@ fn test_handle_change_location_transitions() {
     // State 1: Enter ChangeLocation modal
     app.modal = Some(Modal::ChangeLocation {
         location: String::new(),
-        ids: vec![1],
+        targets: vec![TorrentRef::Id(1)],
     });
 
     // Type "/new_path"
@@ -389,8 +389,8 @@ fn test_handle_torrent_list_key_remove_opens_modal() {
         app.modal,
         Some(Modal::Confirm {
             kind: Confirm::Remove,
-            ref ids,
-        }) if ids == &[1]
+            ref targets,
+        }) if targets == &[TorrentRef::Id(1)]
     ));
 }
 
@@ -411,8 +411,8 @@ fn test_handle_torrent_list_key_delete_opens_modal() {
         app.modal,
         Some(Modal::Confirm {
             kind: Confirm::DeleteFiles,
-            ref ids,
-        }) if ids == &[1]
+            ref targets,
+        }) if targets == &[TorrentRef::Id(1)]
     ));
 }
 
@@ -511,7 +511,7 @@ fn test_handle_torrent_list_key_confirm_remove_yes_clears_modal() {
     app.rebuild_filter();
     app.modal = Some(Modal::Confirm {
         kind: Confirm::Remove,
-        ids: vec![1],
+        targets: vec![TorrentRef::Id(1)],
     });
     app.handle_torrent_list_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
@@ -531,7 +531,7 @@ fn test_handle_torrent_list_key_confirm_remove_n_clears_modal() {
     app.rebuild_filter();
     app.modal = Some(Modal::Confirm {
         kind: Confirm::Remove,
-        ids: vec![1],
+        targets: vec![TorrentRef::Id(1)],
     });
     app.handle_torrent_list_key(make_key(KeyCode::Char('n'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
@@ -750,7 +750,7 @@ fn test_handle_files_key_confirm_delete_n_cancels() {
     app.view = View::Files;
     app.modal = Some(Modal::Confirm {
         kind: Confirm::DeleteFileFromDisk,
-        ids: Vec::new(),
+        targets: Vec::new(),
     });
     app.handle_files_key(make_key(KeyCode::Char('n'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
@@ -766,7 +766,7 @@ fn test_handle_files_key_confirm_delete_y_clears_modal() {
     app.view = View::Files;
     app.modal = Some(Modal::Confirm {
         kind: Confirm::DeleteFileFromDisk,
-        ids: Vec::new(),
+        targets: Vec::new(),
     });
     app.handle_files_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
     assert!(app.modal.is_none());
@@ -1280,7 +1280,7 @@ fn test_handle_label_input_sets_error_on_dummy() {
         Config::default(),
     );
     torrent_in_list(&mut app);
-    app.label_target_ids = vec![1];
+    app.label_targets = vec![TorrentRef::Id(1)];
     app.label_input = "tag".into();
     app.handle_label_input();
     assert!(app.last_error.is_some());
@@ -1363,7 +1363,7 @@ fn test_tab_completes_change_location_modal() {
     let prefix = format!("{}/comp", dir.path().to_str().unwrap());
     app.modal = Some(Modal::ChangeLocation {
         location: prefix,
-        ids: vec![1],
+        targets: vec![TorrentRef::Id(1)],
     });
 
     app.handle_add_input(KeyEvent {
@@ -1629,7 +1629,7 @@ fn add_and_change_location_submit_trimmed_modal_values() {
     );
     app.modal = Some(Modal::ChangeLocation {
         location: " /archive ".into(),
-        ids: vec![4],
+        targets: vec![TorrentRef::Id(4)],
     });
     app.handle_add_input(make_key(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(
@@ -1653,7 +1653,7 @@ fn label_submission_normalizes_values_then_refreshes_torrents() {
         }],
     );
     app.label_editing = true;
-    app.label_target_ids = vec![6];
+    app.label_targets = vec![TorrentRef::Id(6)];
     app.label_input = " linux, , iso ".into();
 
     app.handle_label_input();
@@ -1739,7 +1739,7 @@ fn add_input_edits_each_text_modal_and_ignores_unrelated_keys() {
 
     app.modal = Some(Modal::ChangeLocation {
         location: "/downloads/x".into(),
-        ids: vec![1],
+        targets: vec![TorrentRef::Id(1)],
     });
     app.handle_add_input(make_key(KeyCode::Backspace, KeyModifiers::NONE));
     assert!(matches!(
@@ -1927,4 +1927,68 @@ fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
     let lbl_req = server.request();
     assert_eq!(lbl_req.method(), "torrent-set");
     assert_eq!(lbl_req.arguments()["ids"], serde_json::json!([20]));
+}
+
+#[test]
+fn confirm_delete_uses_hash_across_daemon_restart_with_swapped_ids() {
+    use crate::test_support::Response;
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    let server = ScriptedServer::start(vec![
+        // Initial session negotiation (sid-1) + full snapshot
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
+        success(serde_json::json!({
+            "torrents": [
+                {"id": 1, "hashString": hash_a, "name": "alpha", "downloadDir": "/dl"},
+                {"id": 2, "hashString": hash_b, "name": "beta", "downloadDir": "/dl"}
+            ]
+        })),
+        // Daemon restarts with sid-2 and swapped numeric IDs during refresh
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
+        success(serde_json::json!({
+            "torrents": [
+                {"id": 1, "hashString": hash_b, "name": "beta", "downloadDir": "/dl"},
+                {"id": 2, "hashString": hash_a, "name": "alpha", "downloadDir": "/dl"}
+            ],
+            "removed": []
+        })),
+        // Confirm delete-files sends hash_a, never numeric id 1
+        success(serde_json::json!({})),
+    ]);
+    let mut app = app_for_server(&server);
+    app.refresh_torrents();
+    assert_eq!(app.torrents[0].hash_string, hash_a);
+
+    // User opens DeleteFiles prompt while cursor is on alpha (id 1, hash_a).
+    app.cursor = 0;
+    app.handle_torrent_list_key(make_key(KeyCode::Char('D'), KeyModifiers::SHIFT));
+
+    // Daemon restarts and reassigns numeric IDs: id 1 is now beta (hash_b).
+    app.refresh_tx
+        .send(RefreshMsg::TorrentsDelta(
+            app.client.get_torrents_delta(TORRENT_LIST_FIELDS),
+        ))
+        .unwrap();
+    app.drain_results();
+    assert_ne!(
+        app.client.session_epoch(),
+        0,
+        "409 with new session ID must bump session_epoch"
+    );
+
+    // User confirms deletion: must send hash_a, never numeric 1.
+    app.handle_torrent_list_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
+
+    let _init_409 = server.request();
+    let _init_get = server.request();
+    let _restart_409 = server.request();
+    let _restart_get = server.request();
+    let remove_req = server.request();
+    assert_eq!(remove_req.method(), "torrent-remove");
+    assert_eq!(remove_req.arguments()["ids"], serde_json::json!([hash_a]));
+    assert_eq!(
+        remove_req.arguments()["delete-local-data"],
+        serde_json::json!(true)
+    );
 }

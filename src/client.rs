@@ -2,6 +2,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use std::fmt;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::protocol::*;
@@ -115,6 +116,7 @@ pub struct TransmissionClient {
     pub url: String,
     auth_header: Mutex<Option<String>>,
     session_id: Mutex<Option<String>>,
+    session_epoch: AtomicU64,
 }
 
 impl TransmissionClient {
@@ -149,7 +151,13 @@ impl TransmissionClient {
             url: url.to_string(),
             auth_header: Mutex::new(auth_header),
             session_id: Mutex::new(None),
+            session_epoch: AtomicU64::new(0),
         }
+    }
+
+    /// Monotonic counter incremented when the daemon issues a new session ID after 409.
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch.load(Ordering::Relaxed)
     }
 
     /// Sets or replaces the HTTP Basic authentication header credentials.
@@ -215,7 +223,13 @@ impl TransmissionClient {
                             {
                                 return Err("malformed session ID in response header".into());
                             }
-                            *self.session_id.lock().unwrap() = Some(sid_str.to_string());
+                            let mut guard = self.session_id.lock().unwrap();
+                            if guard.as_deref() != Some(sid_str) {
+                                if guard.is_some() {
+                                    self.session_epoch.fetch_add(1, Ordering::Relaxed);
+                                }
+                                *guard = Some(sid_str.to_string());
+                            }
                             continue;
                         }
                         return Err("409 without session ID header".into());
@@ -293,6 +307,16 @@ impl TransmissionClient {
     pub fn remove(&self, ids: &[i64], delete_local: bool) -> Result<(), String> {
         let args = json!({
             "ids": ids,
+            "delete-local-data": delete_local,
+        });
+        self.rpc("torrent-remove", Some(args))?;
+        Ok(())
+    }
+
+    /// Removes the specified torrents by stable `TorrentRef` (hash when known).
+    pub fn remove_refs(&self, refs: &[TorrentRef], delete_local: bool) -> Result<(), String> {
+        let args = json!({
+            "ids": refs,
             "delete-local-data": delete_local,
         });
         self.rpc("torrent-remove", Some(args))?;
@@ -403,6 +427,13 @@ impl TransmissionClient {
         Ok(())
     }
 
+    /// Sets labels on the specified torrents by stable `TorrentRef` (hash when known).
+    pub fn set_labels_refs(&self, refs: &[TorrentRef], labels: &[String]) -> Result<(), String> {
+        let args = serde_json::json!({ "ids": refs, "labels": labels });
+        self.rpc("torrent-set", Some(args))?;
+        Ok(())
+    }
+
     /// Changes the storage location for torrents, optionally moving downloaded files.
     pub fn set_location(
         &self,
@@ -418,6 +449,22 @@ impl TransmissionClient {
         // The spec documents the method name as `torrent_set_location` (with underscores),
         // but other methods use hyphens. Both are usually supported, but we'll use hyphens
         // to match the others. If it fails, we'll try underscores.
+        self.rpc("torrent-set-location", Some(args))?;
+        Ok(())
+    }
+
+    /// Changes the storage location for torrents by stable `TorrentRef` (hash when known).
+    pub fn set_location_refs(
+        &self,
+        refs: &[TorrentRef],
+        location: &str,
+        move_files: bool,
+    ) -> Result<(), String> {
+        let args = json!({
+            "ids": refs,
+            "location": location,
+            "move": move_files,
+        });
         self.rpc("torrent-set-location", Some(args))?;
         Ok(())
     }
