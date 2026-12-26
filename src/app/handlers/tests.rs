@@ -2134,3 +2134,58 @@ fn confirm_delete_uses_hash_across_daemon_restart_with_swapped_ids() {
         serde_json::json!(true)
     );
 }
+
+#[test]
+fn pause_after_session_change_refuses_stale_numeric_id_and_prefers_hash() {
+    use crate::test_support::Response;
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    let server = ScriptedServer::start(vec![
+        // Establish sid-1 and cache one running row without hashString + one with hashString.
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
+        success(serde_json::json!({
+            "torrents": [
+                {"id": 7, "name": "no-hash-running", "status": 4},
+                {"id": 8, "hashString": hash_a, "name": "hashed-running", "status": 4}
+            ]
+        })),
+        // Daemon restarts with sid-2 (discovered via session-stats before next full list).
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
+        success(serde_json::json!({"torrentCount": 2, "downloadSpeed": 0})),
+        // Only the hash-based pause should ever reach the server.
+        success(serde_json::json!({})),
+    ]);
+    let mut app = app_for_server(&server);
+    app.refresh_torrents();
+    assert_eq!(app.last_session_epoch, 0);
+
+    // Session changes before next full-list refresh.
+    app.client.session_stats().unwrap();
+    assert_eq!(app.client.session_epoch(), 1);
+    assert_eq!(app.last_session_epoch, 0);
+
+    // Pressing 'p' on row 0 (no hashString) MUST be refused locally without sending torrent-stop.
+    app.cursor = 0;
+    app.handle_torrent_list_key(make_key(KeyCode::Char('p'), KeyModifiers::NONE));
+    assert!(
+        app.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("daemon session changed")),
+        "expected stale-session refusal, got: {:?}",
+        app.last_error
+    );
+
+    // Pressing 'p' on row 1 (has hashString) sends hash_a, never numeric id 8.
+    app.last_error = None;
+    app.cursor = 1;
+    app.handle_torrent_list_key(make_key(KeyCode::Char('p'), KeyModifiers::NONE));
+    assert!(app.last_error.is_none());
+
+    let _init_409 = server.request();
+    let _init_get = server.request();
+    let _stats_409 = server.request();
+    let _stats_ok = server.request();
+    let stop_req = server.request();
+    assert_eq!(stop_req.method(), "torrent-stop");
+    assert_eq!(stop_req.arguments()["ids"], serde_json::json!([hash_a]));
+}

@@ -770,3 +770,187 @@ fn numeric_id_mutations_refuse_retry_when_session_id_changes() {
     assert_eq!(hash_retry.method(), "torrent-remove");
     assert_eq!(hash_retry.arguments()["ids"], json!([hash]));
 }
+
+#[test]
+fn concurrent_session_change_does_not_replay_numeric_mutation_on_new_session() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}/transmission/rpc");
+
+    let (inflight_tx, inflight_rx) = std::sync::mpsc::channel();
+    let release_409 = Arc::new(Barrier::new(2));
+    let release_409_srv = Arc::clone(&release_409);
+    let recorded: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_srv = Arc::clone(&recorded);
+
+    let server_handle = thread::spawn(move || {
+        // Expect 5 HTTP calls if safe:
+        // 1) torrent-get (no sid) -> 409 sid-1
+        // 2) torrent-get (sid-1) -> 200 OK
+        // 3) torrent-set-location (sid-1) -> paused until session-stats installs sid-2 -> 409 sid-2
+        // 4) session-stats (sid-1) -> 409 sid-2
+        // 5) session-stats (sid-2) -> 200 OK
+        // If buggy, a 6th call (torrent-set-location on sid-2) arrives.
+        let mut threads = Vec::new();
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut seen = 0usize;
+        while Instant::now() < deadline && seen < 6 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            seen += 1;
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let inflight_tx = inflight_tx.clone();
+            let release_409_srv = Arc::clone(&release_409_srv);
+            let recorded_conn = Arc::clone(&recorded_srv);
+
+            threads.push(thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        }
+                    }
+                };
+                let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let content_len: usize = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())?
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                let sid = headers.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("x-transmission-session-id")
+                        .then(|| v.trim().to_string())
+                });
+                let body: serde_json::Value =
+                    serde_json::from_slice(&buf[header_end..header_end + content_len])
+                        .unwrap_or_default();
+                let method = body
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                recorded_conn.lock().unwrap().push((method.clone(), sid.clone()));
+
+                let (status, reason, resp_sid, resp_body) = match (method.as_str(), sid.as_deref()) {
+                    ("torrent-get", None) => (409, "Conflict", Some("sid-1"), String::new()),
+                    ("torrent-get", Some("sid-1")) => (
+                        200,
+                        "OK",
+                        None,
+                        json!({"result": "success", "arguments": {"torrents": []}}).to_string(),
+                    ),
+                    ("torrent-set-location", Some("sid-1")) => {
+                        inflight_tx.send(()).unwrap();
+                        release_409_srv.wait();
+                        (409, "Conflict", Some("sid-2"), String::new())
+                    }
+                    ("session-stats", Some("sid-1")) => {
+                        (409, "Conflict", Some("sid-2"), String::new())
+                    }
+                    ("session-stats", Some("sid-2")) => (
+                        200,
+                        "OK",
+                        None,
+                        json!({"result": "success", "arguments": {"torrentCount": 0}}).to_string(),
+                    ),
+                    _ => (
+                        200,
+                        "OK",
+                        None,
+                        json!({"result": "success", "arguments": {}}).to_string(),
+                    ),
+                };
+
+                let sid_hdr = resp_sid
+                    .map(|s| format!("X-Transmission-Session-Id: {s}\r\n"))
+                    .unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{sid_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }));
+            if seen == 5 {
+                // Give a buggy client a brief window to send a replayed 6th request.
+                let grace = Instant::now() + Duration::from_millis(120);
+                while Instant::now() < grace {
+                    if let Ok((mut extra, _)) = listener.accept() {
+                        let mut buf = [0u8; 4096];
+                        let n = extra.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                        if req.contains("torrent-set-location") {
+                            recorded_srv
+                                .lock()
+                                .unwrap()
+                                .push(("torrent-set-location".into(), Some("sid-2".into())));
+                        }
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                break;
+            }
+        }
+        for t in threads {
+            let _ = t.join();
+        }
+    });
+
+    let client = std::sync::Arc::new(TransmissionClient::new(&url, None, Some(5)));
+    client.get_torrents(TORRENT_LIST_FIELDS).unwrap();
+    assert_eq!(client.session_epoch(), 0);
+
+    let client_mut = std::sync::Arc::clone(&client);
+    let mut_handle =
+        thread::spawn(move || client_mut.set_location_refs(&[TorrentRef::Id(7)], "/moved", true));
+
+    // Wait until torrent-set-location (sent with sid-1) is paused on the server.
+    inflight_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // Concurrent session-stats installs sid-2 and bumps epoch to 1 BEFORE the 409 returns.
+    client.session_stats().unwrap();
+    assert_eq!(client.session_epoch(), 1);
+
+    // Release the paused 409 sid-2 back to torrent-set-location.
+    release_409.wait();
+    let err = mut_handle.join().unwrap().unwrap_err();
+    server_handle.join().unwrap();
+
+    assert!(
+        err.contains("daemon session changed"),
+        "expected session-change refusal, got: {err}"
+    );
+    let calls = recorded.lock().unwrap();
+    let replayed = calls
+        .iter()
+        .any(|(m, s)| m == "torrent-set-location" && s.as_deref() == Some("sid-2"));
+    assert!(
+        !replayed,
+        "numeric torrent-set-location must not replay on sid-2: {calls:?}"
+    );
+}

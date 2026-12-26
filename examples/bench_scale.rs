@@ -26,6 +26,7 @@ struct MockState {
     count: usize,
     delay_ms: u64,
     requests: AtomicUsize,
+    delta_requests: AtomicUsize,
     resp_bytes: AtomicU64,
     req_bytes: AtomicU64,
     tick: AtomicUsize,
@@ -155,6 +156,9 @@ fn build_torrent_get_response(state: &MockState, args: &Value) -> String {
         .get("ids")
         .and_then(Value::as_str)
         .is_some_and(|s| s == "recently-active");
+    if recently_active {
+        state.delta_requests.fetch_add(1, Ordering::Relaxed);
+    }
     let tick = state.tick.load(Ordering::Relaxed);
 
     let mut out = String::with_capacity(if recently_active { 16_384 } else { 4_000_000 });
@@ -319,6 +323,7 @@ fn run_bench(count: usize, delay_ms: u64) {
         count,
         delay_ms,
         requests: AtomicUsize::new(0),
+        delta_requests: AtomicUsize::new(0),
         resp_bytes: AtomicU64::new(0),
         req_bytes: AtomicU64::new(0),
         tick: AtomicUsize::new(0),
@@ -353,17 +358,14 @@ fn run_bench(count: usize, delay_ms: u64) {
     let delta_reqs_before = state.requests.load(Ordering::Relaxed);
     let delta_bytes_before = state.resp_bytes.load(Ordering::Relaxed);
     let t0 = Instant::now();
-    let (delta_res, delta_count) = match client.get_torrents_delta_with_epoch(TORRENT_LIST_FIELDS) {
-        Ok((d, _)) => {
-            let n = d.torrents.len();
-            (Ok(d), n)
-        }
-        Err(e) => (Err(e), 0),
-    };
+    let (delta_ok, delta_err, delta_count) =
+        match client.get_torrents_delta_with_epoch(TORRENT_LIST_FIELDS) {
+            Ok((d, _)) => (true, None, d.torrents.len()),
+            Err(e) => (false, Some(e), 0),
+        };
     let delta_rpc_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let delta_reqs = state.requests.load(Ordering::Relaxed) - delta_reqs_before;
     let delta_bytes = state.resp_bytes.load(Ordering::Relaxed) - delta_bytes_before;
-    let _ = delta_res;
 
     let mut app = App::try_new(client, Config::default()).expect("default config");
     app.torrents = parsed_torrents;
@@ -400,9 +402,16 @@ fn run_bench(count: usize, delay_ms: u64) {
 
     // Measure combined delta refresh + apply + O(N) selection restore + redraw.
     app.refresh_torrents();
+    let full_refresh_err = app.last_error.clone();
+    let prev_percent_id1 = app
+        .torrents
+        .iter()
+        .find(|t| t.id == 1)
+        .map(|t| t.percent_done);
     app.selected = (0..app.torrents.len()).collect();
     app.dirty = false;
     state.tick.fetch_add(1, Ordering::Relaxed);
+    let delta_served_before = state.delta_requests.load(Ordering::Relaxed);
     let combined_t0 = Instant::now();
     app.trigger_refresh();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -412,6 +421,17 @@ fn run_bench(count: usize, delay_ms: u64) {
             thread::yield_now();
         }
     }
+    let delta_timed_out = !app.dirty;
+    let delta_apply_err = app.last_error.clone();
+    let delta_served = state.delta_requests.load(Ordering::Relaxed) - delta_served_before;
+    let new_percent_id1 = app
+        .torrents
+        .iter()
+        .find(|t| t.id == 1)
+        .map(|t| t.percent_done);
+    let delta_applied = prev_percent_id1.is_some()
+        && new_percent_id1.is_some()
+        && new_percent_id1 != prev_percent_id1;
     terminal
         .draw(|f| ui::draw(f, &app))
         .expect("draw after delta");
@@ -420,7 +440,7 @@ fn run_bench(count: usize, delay_ms: u64) {
     app.selected.clear();
 
     println!(
-        "AFTER count={count} delay_ms={delay_ms} full_json_mb={:.2} parse_1pass_ms={:.2} client_ok={} client_ms={:.2} client_reqs={client_reqs} client_bytes={client_bytes} delta_count={delta_count} delta_rpc_ms={delta_rpc_ms:.2} delta_apply_draw_ms={delta_apply_draw_ms:.2} preserved_selected={preserved_selected} delta_reqs={delta_reqs} delta_bytes={delta_bytes} sort_name_ms={:.2} filter_ms={:.2} draw_ms={:.2} rss_mb={:.1}",
+        "AFTER count={count} delay_ms={delay_ms} full_json_mb={:.2} parse_1pass_ms={:.2} client_ok={} client_ms={:.2} client_reqs={client_reqs} client_bytes={client_bytes} delta_ok={delta_ok} delta_count={delta_count} delta_rpc_ms={delta_rpc_ms:.2} delta_apply_draw_ms={delta_apply_draw_ms:.2} delta_applied={delta_applied} preserved_selected={preserved_selected} delta_reqs={delta_reqs} delta_bytes={delta_bytes} sort_name_ms={:.2} filter_ms={:.2} draw_ms={:.2} rss_mb={:.1}",
         full_bytes as f64 / (1024.0 * 1024.0),
         median_ms(parse_ms),
         client_res.is_ok(),
@@ -430,11 +450,32 @@ fn run_bench(count: usize, delay_ms: u64) {
         median_ms(draw_ms),
         rss_bytes() as f64 / (1024.0 * 1024.0),
     );
-    if let Err(e) = client_res {
-        println!("  client_err={e}");
+    let mut failed = false;
+    if let Err(e) = &client_res {
+        eprintln!("  client_err={e}");
+        failed = true;
+    }
+    if let Some(e) = &delta_err {
+        eprintln!("  delta_rpc_err={e}");
+        failed = true;
+    }
+    if let Some(e) = &full_refresh_err {
+        eprintln!("  full_refresh_err={e}");
+        failed = true;
+    }
+    if delta_timed_out
+        || delta_apply_err.is_some()
+        || delta_served == 0
+        || !delta_applied
+        || preserved_selected != count
+    {
+        eprintln!(
+            "  delta_check_failed: timed_out={delta_timed_out} err={delta_apply_err:?} served={delta_served} applied={delta_applied} preserved_selected={preserved_selected}/{count}"
+        );
+        failed = true;
     }
 
-    if state.count <= 5000 {
+    if state.count <= 5000 && !failed {
         state.tick.fetch_add(1, Ordering::Relaxed);
         let reqs_before = state.requests.load(Ordering::Relaxed);
         let bytes_before = state.resp_bytes.load(Ordering::Relaxed);
@@ -451,6 +492,9 @@ fn run_bench(count: usize, delay_ms: u64) {
 
     state.stop.store(true, Ordering::Relaxed);
     let _ = handle.join();
+    if failed {
+        std::process::exit(1);
+    }
 }
 
 fn main() {

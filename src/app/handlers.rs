@@ -204,24 +204,25 @@ impl AppHandlers for App {
                 }
             }
         } else if b.pause.matches(code, mods) {
-            let ids = self.target_ids();
-            if !ids.is_empty() {
-                let mut stopped_ids: Vec<i64> = Vec::new();
-                let mut running_ids: Vec<i64> = Vec::new();
-                for t in self.torrents.iter().filter(|t| ids.contains(&t.id)) {
-                    if t.is_stopped() {
-                        stopped_ids.push(t.id);
-                    } else {
-                        running_ids.push(t.id);
-                    }
+            let mut stopped_refs: Vec<TorrentRef> = Vec::new();
+            let mut running_refs: Vec<TorrentRef> = Vec::new();
+            for t in targeted_torrents(self) {
+                let target = TorrentRef::from_torrent(t);
+                if t.is_stopped() {
+                    stopped_refs.push(target);
+                } else {
+                    running_refs.push(target);
                 }
-                if !stopped_ids.is_empty()
-                    && let Err(e) = self.client.start(&stopped_ids)
+            }
+            if !stopped_refs.is_empty() || !running_refs.is_empty() {
+                let epoch = Some(self.last_session_epoch);
+                if !stopped_refs.is_empty()
+                    && let Err(e) = self.client.start_refs(&stopped_refs, epoch)
                 {
                     self.set_error(e);
                 }
-                if !running_ids.is_empty()
-                    && let Err(e) = self.client.stop(&running_ids)
+                if !running_refs.is_empty()
+                    && let Err(e) = self.client.stop_refs(&running_refs, epoch)
                 {
                     self.set_error(e);
                 }
@@ -265,37 +266,51 @@ impl AppHandlers for App {
                 });
             }
         } else if b.reannounce.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.reannounce(&ids) {
+            if let Err(e) = self
+                .client
+                .reannounce_refs(&targets, Some(self.last_session_epoch))
+            {
                 self.set_error(e);
             }
             self.selected.clear();
         } else if b.verify.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.verify(&ids) {
+            if let Err(e) = self
+                .client
+                .verify_refs(&targets, Some(self.last_session_epoch))
+            {
                 self.set_error(e);
             }
             self.selected.clear();
         } else if b.queue_up.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.queue_move("queue-move-up", &ids) {
+            if let Err(e) = self.client.queue_move_refs(
+                "queue-move-up",
+                &targets,
+                Some(self.last_session_epoch),
+            ) {
                 self.set_error(e);
             }
         } else if b.queue_down.matches(code, mods) {
-            let ids = self.target_ids();
-            if ids.is_empty() {
+            let targets = self.target_refs();
+            if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.queue_move("queue-move-down", &ids) {
+            if let Err(e) = self.client.queue_move_refs(
+                "queue-move-down",
+                &targets,
+                Some(self.last_session_epoch),
+            ) {
                 self.set_error(e);
             }
         } else if b.filter.matches(code, mods) {
@@ -326,14 +341,18 @@ impl AppHandlers for App {
                 self.label_editing = true;
             }
         } else if b.sequential.matches(code, mods) {
-            let ids = self.target_ids();
-            if !ids.is_empty() {
-                let any_sequential = self
-                    .torrents
-                    .iter()
-                    .filter(|t| ids.contains(&t.id))
-                    .any(|t| t.sequential_download);
-                if let Err(e) = self.client.set_sequential(&ids, !any_sequential) {
+            let mut targets: Vec<TorrentRef> = Vec::new();
+            let mut any_sequential = false;
+            for t in targeted_torrents(self) {
+                any_sequential |= t.sequential_download;
+                targets.push(TorrentRef::from_torrent(t));
+            }
+            if !targets.is_empty() {
+                if let Err(e) = self.client.set_sequential_refs(
+                    &targets,
+                    !any_sequential,
+                    Some(self.last_session_epoch),
+                ) {
                     self.set_error(e);
                 }
                 self.selected.clear();
@@ -681,7 +700,10 @@ impl AppHandlers for App {
             });
         } else if b.reannounce.matches(code, mods)
             && let Some(t) = &self.detail_torrent
-            && let Err(e) = self.client.reannounce(&[t.id])
+            && let Err(e) = self.client.reannounce_refs(
+                &[TorrentRef::from_torrent(t)],
+                Some(self.last_session_epoch),
+            )
         {
             self.set_error(e);
         }
@@ -701,7 +723,10 @@ impl AppHandlers for App {
             self.view = View::Files;
         } else if b.reannounce.matches(code, mods)
             && let Some(t) = &self.detail_torrent
-            && let Err(e) = self.client.reannounce(&[t.id])
+            && let Err(e) = self.client.reannounce_refs(
+                &[TorrentRef::from_torrent(t)],
+                Some(self.last_session_epoch),
+            )
         {
             self.set_error(e);
         }
@@ -747,6 +772,17 @@ impl AppHandlers for App {
             #[cfg(feature = "rsync")]
             View::Rsync => self.handle_rsync_key(key),
         }
+    }
+}
+
+fn targeted_torrents(app: &App) -> Vec<&Torrent> {
+    if app.selected.is_empty() {
+        app.filtered_get(app.cursor).into_iter().collect()
+    } else {
+        app.selected
+            .iter()
+            .filter_map(|&i| app.filtered_get(i))
+            .collect()
     }
 }
 

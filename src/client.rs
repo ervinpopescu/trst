@@ -170,7 +170,7 @@ impl TransmissionClient {
     }
 
     fn rpc(&self, method: &str, args: Option<Value>) -> Result<RpcResponse, String> {
-        self.rpc_with_session_guard(method, args, true)
+        self.rpc_with_session_guard(method, args, true, None)
     }
 
     fn rpc_with_session_guard(
@@ -178,9 +178,10 @@ impl TransmissionClient {
         method: &str,
         args: Option<Value>,
         allow_session_change_retry: bool,
+        expected_epoch: Option<u64>,
     ) -> Result<RpcResponse, String> {
         let (env, _epoch): (RpcResponse, u64) =
-            self.rpc_raw(method, args, allow_session_change_retry)?;
+            self.rpc_raw(method, args, allow_session_change_retry, expected_epoch)?;
         if env.result != "success" {
             return Err(format!("RPC error: {}", env.result));
         }
@@ -192,7 +193,7 @@ impl TransmissionClient {
         method: &str,
         args: Option<Value>,
     ) -> Result<(T, u64), String> {
-        let (env, epoch): (RpcEnvelope<T>, u64) = self.rpc_raw(method, args, true)?;
+        let (env, epoch): (RpcEnvelope<T>, u64) = self.rpc_raw(method, args, true, None)?;
         if env.result != "success" {
             return Err(format!("RPC error: {}", env.result));
         }
@@ -204,6 +205,7 @@ impl TransmissionClient {
         method: &str,
         args: Option<Value>,
         allow_session_change_retry: bool,
+        expected_epoch: Option<u64>,
     ) -> Result<(R, u64), String> {
         let body = RpcRequest {
             method,
@@ -222,11 +224,17 @@ impl TransmissionClient {
             if let Some(auth) = self.auth_header.lock().unwrap().clone() {
                 req = req.header("Authorization", auth);
             }
-            let (sid_opt, used_epoch) = {
+            let (sent_sid, used_epoch) = {
                 let guard = self.session.lock().unwrap();
+                if let Some(expected) = expected_epoch
+                    && !allow_session_change_retry
+                    && guard.epoch != expected
+                {
+                    return Err("daemon session changed; refusing stale numeric torrent ID".into());
+                }
                 (guard.id.clone(), guard.epoch)
             };
-            if let Some(sid) = sid_opt.as_deref() {
+            if let Some(sid) = sent_sid.as_deref() {
                 req = req.header("X-Transmission-Session-Id", sid);
             }
 
@@ -242,17 +250,21 @@ impl TransmissionClient {
                             }
                             let mut guard = self.session.lock().unwrap();
                             if guard.id.as_deref() != Some(sid_str) {
-                                let had_session = guard.id.is_some();
-                                if had_session {
+                                if guard.id.is_some() {
                                     guard.epoch += 1;
                                 }
                                 guard.id = Some(sid_str.to_string());
-                                if had_session && !allow_session_change_retry {
-                                    return Err(
-                                        "daemon session changed; refusing to retry numeric torrent ID"
-                                            .into(),
-                                    );
-                                }
+                            }
+                            // Check against the session ID used to send THIS request, not just
+                            // the latest shared state, so a concurrent refresh cannot hide a
+                            // daemon restart and cause a numeric ID to replay on the new session.
+                            if !allow_session_change_retry
+                                && sent_sid.as_deref().is_some_and(|sent| sent != sid_str)
+                            {
+                                return Err(
+                                    "daemon session changed; refusing to retry numeric torrent ID"
+                                        .into(),
+                                );
                             }
                             continue;
                         }
@@ -317,7 +329,24 @@ impl TransmissionClient {
 
     fn torrent_action(&self, method: &str, ids: &[i64]) -> Result<(), String> {
         let args = json!({ "ids": ids });
-        self.rpc_with_session_guard(method, Some(args), false)?;
+        self.rpc_with_session_guard(method, Some(args), false, None)?;
+        Ok(())
+    }
+
+    fn torrent_action_refs(
+        &self,
+        method: &str,
+        refs: &[TorrentRef],
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        let all_hashes = Self::refs_all_hashes(refs);
+        let args = json!({ "ids": refs });
+        self.rpc_with_session_guard(
+            method,
+            Some(args),
+            all_hashes,
+            (!all_hashes).then_some(expected_epoch).flatten(),
+        )?;
         Ok(())
     }
 
@@ -326,19 +355,57 @@ impl TransmissionClient {
         self.torrent_action("torrent-start", ids)
     }
 
+    /// Starts downloading/seeding for the specified torrent refs.
+    pub fn start_refs(
+        &self,
+        refs: &[TorrentRef],
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        self.torrent_action_refs("torrent-start", refs, expected_epoch)
+    }
+
     /// Stops downloading/seeding for the specified torrent IDs.
     pub fn stop(&self, ids: &[i64]) -> Result<(), String> {
         self.torrent_action("torrent-stop", ids)
     }
 
+    /// Stops downloading/seeding for the specified torrent refs.
+    pub fn stop_refs(
+        &self,
+        refs: &[TorrentRef],
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        self.torrent_action_refs("torrent-stop", refs, expected_epoch)
+    }
+
     /// Triggers local piece verification for the specified torrent IDs.
+    #[cfg(test)]
     pub fn verify(&self, ids: &[i64]) -> Result<(), String> {
         self.torrent_action("torrent-verify", ids)
     }
 
+    /// Triggers local piece verification for the specified torrent refs.
+    pub fn verify_refs(
+        &self,
+        refs: &[TorrentRef],
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        self.torrent_action_refs("torrent-verify", refs, expected_epoch)
+    }
+
     /// Re-announces the specified torrent IDs to trackers.
+    #[cfg(test)]
     pub fn reannounce(&self, ids: &[i64]) -> Result<(), String> {
         self.torrent_action("torrent-reannounce", ids)
+    }
+
+    /// Re-announces the specified torrent refs to trackers.
+    pub fn reannounce_refs(
+        &self,
+        refs: &[TorrentRef],
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        self.torrent_action_refs("torrent-reannounce", refs, expected_epoch)
     }
 
     /// Removes the specified torrent IDs, optionally deleting downloaded data files from disk.
@@ -347,7 +414,7 @@ impl TransmissionClient {
             "ids": ids,
             "delete-local-data": delete_local,
         });
-        self.rpc_with_session_guard("torrent-remove", Some(args), false)?;
+        self.rpc_with_session_guard("torrent-remove", Some(args), false, None)?;
         Ok(())
     }
 
@@ -357,7 +424,12 @@ impl TransmissionClient {
             "ids": refs,
             "delete-local-data": delete_local,
         });
-        self.rpc_with_session_guard("torrent-remove", Some(args), Self::refs_all_hashes(refs))?;
+        self.rpc_with_session_guard(
+            "torrent-remove",
+            Some(args),
+            Self::refs_all_hashes(refs),
+            None,
+        )?;
         Ok(())
     }
 
@@ -439,7 +511,7 @@ impl TransmissionClient {
             obj.insert("files-unwanted".into(), json!(unwanted));
         }
 
-        self.rpc("torrent-set", Some(args))?;
+        self.rpc_with_session_guard("torrent-set", Some(args), false, None)?;
         Ok(())
     }
 
@@ -449,26 +521,58 @@ impl TransmissionClient {
             "ids": ids,
             "sequential_download": sequential,
         });
-        self.rpc("torrent-set", Some(args))?;
+        self.rpc_with_session_guard("torrent-set", Some(args), false, None)?;
+        Ok(())
+    }
+
+    /// Enables or disables sequential download mode for the specified torrent refs.
+    pub fn set_sequential_refs(
+        &self,
+        refs: &[TorrentRef],
+        sequential: bool,
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        let all_hashes = Self::refs_all_hashes(refs);
+        let args = json!({
+            "ids": refs,
+            "sequential_download": sequential,
+        });
+        self.rpc_with_session_guard(
+            "torrent-set",
+            Some(args),
+            all_hashes,
+            (!all_hashes).then_some(expected_epoch).flatten(),
+        )?;
         Ok(())
     }
 
     /// Moves torrents up, down, to top, or to bottom in Transmission's download queue.
+    #[cfg(test)]
     pub fn queue_move(&self, method: &str, ids: &[i64]) -> Result<(), String> {
         self.torrent_action(method, ids)
+    }
+
+    /// Moves torrent refs up, down, to top, or to bottom in Transmission's download queue.
+    pub fn queue_move_refs(
+        &self,
+        method: &str,
+        refs: &[TorrentRef],
+        expected_epoch: Option<u64>,
+    ) -> Result<(), String> {
+        self.torrent_action_refs(method, refs, expected_epoch)
     }
 
     /// Sets labels on the specified torrent IDs.
     pub fn set_labels(&self, ids: &[i64], labels: &[String]) -> Result<(), String> {
         let args = serde_json::json!({ "ids": ids, "labels": labels });
-        self.rpc_with_session_guard("torrent-set", Some(args), false)?;
+        self.rpc_with_session_guard("torrent-set", Some(args), false, None)?;
         Ok(())
     }
 
     /// Sets labels on the specified torrents by stable `TorrentRef` (hash when known).
     pub fn set_labels_refs(&self, refs: &[TorrentRef], labels: &[String]) -> Result<(), String> {
         let args = serde_json::json!({ "ids": refs, "labels": labels });
-        self.rpc_with_session_guard("torrent-set", Some(args), Self::refs_all_hashes(refs))?;
+        self.rpc_with_session_guard("torrent-set", Some(args), Self::refs_all_hashes(refs), None)?;
         Ok(())
     }
 
@@ -487,7 +591,7 @@ impl TransmissionClient {
         // The spec documents the method name as `torrent_set_location` (with underscores),
         // but other methods use hyphens. Both are usually supported, but we'll use hyphens
         // to match the others. If it fails, we'll try underscores.
-        self.rpc_with_session_guard("torrent-set-location", Some(args), false)?;
+        self.rpc_with_session_guard("torrent-set-location", Some(args), false, None)?;
         Ok(())
     }
 
@@ -507,6 +611,7 @@ impl TransmissionClient {
             "torrent-set-location",
             Some(args),
             Self::refs_all_hashes(refs),
+            None,
         )?;
         Ok(())
     }
