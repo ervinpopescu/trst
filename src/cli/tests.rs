@@ -12,7 +12,7 @@ fn parse_args(slice: &[&str]) -> Args {
     parse_args_from(args(slice)).expect("valid test arguments")
 }
 
-/// No arguments → url is empty (main() will fall back to config / hardcoded default).
+/// No arguments → url is empty (run() will fall back to config / hardcoded default).
 #[test]
 fn test_parse_args_no_args_url_is_empty() {
     let a = parse_args(&[]);
@@ -300,4 +300,36 @@ fn insecure_auth_warning_only_applies_to_remote_plain_http() {
             "unexpected warning decision for {url}"
         );
     }
+}
+
+#[test]
+fn clear_auth_removes_credentials_from_keyring_and_config() {
+    let url = "http://clear-auth.invalid/rpc";
+    credentials::save(url, "alice", "secret").unwrap();
+    let mut config = config::Config::load();
+    config.connection.username = Some("alice".into());
+    config.connection.password = Some("secret".into());
+    config.save().unwrap();
+
+    clear_auth(url, &mut config).unwrap();
+
+    assert!(credentials::load(url).is_none());
+    let saved = config::Config::load();
+    assert!(saved.connection.username.is_none());
+    assert!(saved.connection.password.is_none());
+}
+
+#[test]
+fn clear_auth_reports_config_save_failure() {
+    // The config directory cannot be created, because a file has its name.
+    let dir = config::config_path().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, "not a directory").unwrap();
+
+    let result = clear_auth(
+        "http://clear-auth-failure.invalid/rpc",
+        &mut config::Config::default(),
+    );
+
+    assert!(result.is_err());
 }

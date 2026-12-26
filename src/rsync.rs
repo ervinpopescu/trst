@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::test_support::dirs;
 use std::fs;
 use std::path::{Path, PathBuf};
 

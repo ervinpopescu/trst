@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::test_support::dirs;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
