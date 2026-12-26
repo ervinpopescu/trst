@@ -139,7 +139,7 @@ impl AppActions for App {
         let Some(torrent) = &self.detail_torrent else {
             return;
         };
-        let tid = torrent.id;
+        let target = TorrentRef::from_torrent(torrent);
         let indices = self.file_target_indices();
         let changes: Vec<(usize, FilePriority)> = indices
             .iter()
@@ -160,7 +160,7 @@ impl AppActions for App {
             return;
         }
 
-        if let Err(e) = self.client.set_file_priorities(tid, &changes) {
+        if let Err(e) = self.client.set_file_priorities_refs(&[target], &changes) {
             self.set_error(e);
             return;
         }
@@ -172,7 +172,7 @@ impl AppActions for App {
         let Some(torrent) = &self.detail_torrent else {
             return;
         };
-        let tid = torrent.id;
+        let target = TorrentRef::from_torrent(torrent);
         let indices = self.file_target_indices();
         let changes: Vec<(usize, FilePriority)> = indices
             .iter()
@@ -193,7 +193,7 @@ impl AppActions for App {
             return;
         }
 
-        if let Err(e) = self.client.set_file_priorities(tid, &changes) {
+        if let Err(e) = self.client.set_file_priorities_refs(&[target], &changes) {
             self.set_error(e);
             return;
         }

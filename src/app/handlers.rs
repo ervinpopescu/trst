@@ -176,32 +176,16 @@ impl AppHandlers for App {
                 self.selected.insert(self.cursor);
             }
         } else if b.enter.matches(code, mods) {
-            let visible = self.filtered_torrents();
-            if let Some(&torrent) = visible.get(self.cursor) {
-                let tid = torrent.id;
-                match self.client.get_torrent(tid, TORRENT_DETAIL_FIELDS) {
-                    Ok(Some(t)) => {
-                        self.detail_torrent = Some(t);
-                        self.file_cursor = 0;
-                        self.file_selected.clear();
-                        self.view = View::Files;
-                    }
-                    Ok(None) => self.set_error("torrent not found"),
-                    Err(e) => self.set_error(e),
-                }
+            if let Some(torrent) = fetch_detail_at_cursor(self) {
+                self.detail_torrent = Some(torrent);
+                self.file_cursor = 0;
+                self.file_selected.clear();
+                self.view = View::Files;
             }
         } else if b.details.matches(code, mods) {
-            let visible = self.filtered_torrents();
-            if let Some(&torrent) = visible.get(self.cursor) {
-                let tid = torrent.id;
-                match self.client.get_torrent(tid, TORRENT_DETAIL_FIELDS) {
-                    Ok(Some(t)) => {
-                        self.detail_torrent = Some(t);
-                        self.view = View::Details;
-                    }
-                    Ok(None) => self.set_error("torrent not found"),
-                    Err(e) => self.set_error(e),
-                }
+            if let Some(torrent) = fetch_detail_at_cursor(self) {
+                self.detail_torrent = Some(torrent);
+                self.view = View::Details;
             }
         } else if b.pause.matches(code, mods) {
             let mut stopped_refs: Vec<TorrentRef> = Vec::new();
@@ -784,6 +768,21 @@ fn targeted_torrents(app: &App) -> Vec<&Torrent> {
             .filter_map(|&i| app.filtered_get(i))
             .collect()
     }
+}
+
+/// Fetches the torrent under the cursor by `hashString`; failures become the visible error.
+fn fetch_detail_at_cursor(app: &mut App) -> Option<Torrent> {
+    let hash = app.filtered_get(app.cursor)?.hash_string.clone();
+    if hash.is_empty() {
+        app.set_error("cannot open torrent: missing hashString");
+        return None;
+    }
+    match app.client.get_torrent_by_hash(&hash, TORRENT_DETAIL_FIELDS) {
+        Ok(Some(torrent)) => return Some(torrent),
+        Ok(None) => app.set_error("torrent not found"),
+        Err(e) => app.set_error(e),
+    }
+    None
 }
 
 #[cfg(test)]

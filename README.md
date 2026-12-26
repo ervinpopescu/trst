@@ -121,7 +121,7 @@ Every rule can specify one or more optional matchers. A torrent must match all p
 - `prioritize_files`: Prioritize files using parameters like `pattern` (regex), `first_alphabetical` (N), and `priority` (`high`, `normal`, `low`, `skip`).
 - `set_labels`: Adds given labels to the torrent.
 - `set_location`: Moves the torrent's data to a new path.
-- `execute`: Runs a shell command. Variables like `{id}`, `{name}`, and `{dir}` will be replaced.
+- `execute`: Runs a shell command. The variables `{hash}`, `{id}`, `{name}`, and `{dir}` are replaced. Use `{hash}` to identify the torrent in a script: Transmission gives a numeric `{id}` to a different torrent after a daemon restart.
 - `start`: Starts (resumes) the torrent.
 - `stop`: Pauses the torrent.
 - `remove`: Removes the torrent. Optional parameter `delete_local_data = true`.

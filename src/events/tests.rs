@@ -192,7 +192,7 @@ fn test_event_scheduler_serializes_and_retries_failed_front() {
     scheduler.enqueue(event_batch(1, LifecycleEventKind::DownloadStarted));
     assert!(scheduler.take_ready().is_empty());
     scheduler.complete(
-        1,
+        &format!("{:040x}", 1),
         false,
         ActionProgress {
             next_action: 0,
@@ -204,7 +204,7 @@ fn test_event_scheduler_serializes_and_retries_failed_front() {
     assert_eq!(retry[0].kind, LifecycleEventKind::Added);
 
     scheduler.complete(
-        1,
+        &format!("{:040x}", 1),
         true,
         ActionProgress {
             next_action: 1,
@@ -215,7 +215,7 @@ fn test_event_scheduler_serializes_and_retries_failed_front() {
     let second = scheduler.take_ready();
     assert_eq!(second[0].kind, LifecycleEventKind::DownloadStarted);
     scheduler.complete(
-        1,
+        &format!("{:040x}", 1),
         true,
         ActionProgress {
             next_action: 1,
@@ -268,7 +268,7 @@ fn test_event_scheduler_cancels_successor_batches_after_remove() {
         first.current_labels,
     )
     .unwrap();
-    scheduler.complete(9, true, progress);
+    scheduler.complete(&format!("{:040x}", 9), true, progress);
     *backend.detail.lock().unwrap() = None;
 
     let second = scheduler.take_ready().pop().unwrap();
@@ -282,7 +282,7 @@ fn test_event_scheduler_cancels_successor_batches_after_remove() {
     )
     .unwrap_err();
     assert_eq!(failure.kind, ActionFailureKind::MissingTorrent);
-    scheduler.fail(9, failure);
+    scheduler.fail(&format!("{:040x}", 9), failure);
 
     let hash_9 = format!("{:040x}", 9);
     assert!(scheduler.queues.is_empty());
@@ -317,7 +317,7 @@ fn test_event_scheduler_cancels_queued_batch_after_external_disappearance() {
         first.current_labels,
     )
     .unwrap();
-    scheduler.complete(10, true, progress);
+    scheduler.complete(&format!("{:040x}", 10), true, progress);
     *backend.detail.lock().unwrap() = None;
 
     let queued = scheduler.take_ready().pop().unwrap();
@@ -331,7 +331,7 @@ fn test_event_scheduler_cancels_queued_batch_after_external_disappearance() {
     )
     .unwrap_err();
     assert_eq!(failure.kind, ActionFailureKind::MissingTorrent);
-    scheduler.fail(10, failure);
+    scheduler.fail(&format!("{:040x}", 10), failure);
 
     assert!(scheduler.queues.is_empty());
 }
@@ -409,11 +409,12 @@ fn test_compiled_events_config_from_config_success_and_errors() {
 fn test_substitute_torrent_vars() {
     let torrent = Torrent {
         id: 42,
+        hash_string: "abc123".into(),
         name: "MyTorrent".into(),
         ..Default::default()
     };
-    let res = substitute_torrent_vars("/path/{id}/{name}/{dir}", &torrent, "/downloads");
-    assert_eq!(res, "/path/42/MyTorrent//downloads");
+    let res = substitute_torrent_vars("/path/{id}/{hash}/{name}/{dir}", &torrent, "/downloads");
+    assert_eq!(res, "/path/42/abc123/MyTorrent//downloads");
 }
 
 #[test]
@@ -622,7 +623,7 @@ fn test_event_scheduler_fail_missing_torrent() {
         kind: ActionFailureKind::MissingTorrent,
         error: "torrent missing".into(),
     };
-    scheduler.fail(99, failure);
+    scheduler.fail(&format!("{:040x}", 99), failure);
     assert!(scheduler.take_ready().is_empty());
 }
 
@@ -1169,7 +1170,7 @@ fn retry_mid_action_list_uses_hash_across_restart() {
     )
     .expect("retry should complete remaining actions");
     assert_eq!(done.next_action, actions.len());
-    assert_eq!(done.current_dir.as_deref(), Some("/archive/7"));
+    assert_eq!(done.current_dir.as_deref(), Some("/archive/99"));
 
     let _init_409 = server.request();
     let get1 = server.request();
@@ -1188,10 +1189,10 @@ fn retry_mid_action_list_uses_hash_across_restart() {
     let loc2 = server.request();
     assert_eq!(loc2.method(), "torrent-set-location");
     assert_eq!(loc2.arguments()["ids"], serde_json::json!([hash_a]));
-    // `{id}` substitution stays numeric.
+    // `{id}` is the ID after the restart; the old ID 7 is another torrent now.
     assert_eq!(
         loc2.arguments()["location"],
-        serde_json::json!("/archive/7")
+        serde_json::json!("/archive/99")
     );
     let stop2 = server.request();
     assert_eq!(stop2.method(), "torrent-stop");
@@ -1222,4 +1223,123 @@ fn event_actions_refuse_torrent_without_hash() {
         backend.calls().is_empty(),
         "no backend call may run without hashString"
     );
+}
+
+fn torrent_with_hash(id: i64, hash: &str, status: i64, percent_done: f64) -> Torrent {
+    Torrent {
+        hash_string: hash.into(),
+        ..event_torrent(id, status, percent_done)
+    }
+}
+
+#[test]
+fn restart_with_reused_id_does_not_queue_remove_for_finished_torrent() {
+    use crate::config::{ActionConfig, Config, EventsConfig, RuleConfig};
+    use crate::test_support::{HASH_A, HASH_B, ScriptedServer};
+
+    let server = ScriptedServer::start(vec![]);
+    let mut app = crate::app::App::new(
+        TransmissionClient::new(&server.url, None, Some(1)),
+        Config {
+            events: EventsConfig {
+                on_download_finished: vec![RuleConfig {
+                    require_labels: None,
+                    require_tracker: None,
+                    name_pattern: None,
+                    actions: vec![ActionConfig::Remove {
+                        delete_local_data: true,
+                    }],
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+
+    // ID 7 is A at 50%, and B finished long ago. The restart swaps the two IDs.
+    app.process_event_snapshot(&[
+        torrent_with_hash(7, HASH_A, 4, 0.5),
+        torrent_with_hash(8, HASH_B, 6, 1.0),
+    ]);
+    app.process_event_snapshot(&[
+        torrent_with_hash(7, HASH_B, 6, 1.0),
+        torrent_with_hash(8, HASH_A, 4, 0.5),
+    ]);
+    assert!(
+        app.event_scheduler.queues.is_empty(),
+        "no remove may be queued for B"
+    );
+
+    // A real finish of A is still seen under its new ID.
+    app.process_event_snapshot(&[
+        torrent_with_hash(7, HASH_B, 6, 1.0),
+        torrent_with_hash(8, HASH_A, 6, 1.0),
+    ]);
+    assert_eq!(app.event_scheduler.queues.len(), 1);
+}
+
+#[test]
+fn lifecycle_skips_rows_without_hash_and_forgets_removed_torrents() {
+    use crate::test_support::{HASH_A, HASH_B};
+    let mut tracker = LifecycleTracker::new();
+    let a = torrent_with_hash(7, HASH_A, 4, 0.5);
+    let b = torrent_with_hash(8, HASH_B, 6, 1.0);
+    tracker.observe(&[a.clone(), torrent_with_hash(1, "", 4, 0.5)]);
+
+    assert!(
+        tracker
+            .observe(&[a.clone(), torrent_with_hash(1, "", 6, 1.0)])
+            .is_empty()
+    );
+    // B replaces A; when A comes back it is a new torrent.
+    assert_eq!(tracker.observe(std::slice::from_ref(&b)).len(), 3);
+    let events = tracker.observe(&[b, a]);
+    assert_eq!(events[0].1, LifecycleEventKind::Added);
+    assert_eq!(events[0].0.hash_string, HASH_A);
+}
+
+#[test]
+fn scheduler_keeps_torrents_with_same_numeric_id_apart() {
+    use crate::test_support::{HASH_A, HASH_B};
+    let batch = |hash| EventBatch {
+        torrent: torrent_with_hash(7, hash, 6, 1.0),
+        ..event_batch(7, LifecycleEventKind::Added)
+    };
+    let mut scheduler = EventScheduler::new();
+    scheduler.enqueue(batch(HASH_A));
+    scheduler.enqueue(batch(HASH_B));
+    assert_eq!(scheduler.take_ready().len(), 2, "A must not block B");
+
+    scheduler.fail(
+        HASH_A,
+        ActionFailure {
+            progress: ActionProgress::default(),
+            kind: ActionFailureKind::MissingTorrent,
+            error: "A is gone".into(),
+        },
+    );
+    assert!(!scheduler.queues.contains_key(HASH_A));
+    assert_eq!(
+        scheduler.queues[HASH_B].pending.len(),
+        1,
+        "B must keep its actions"
+    );
+}
+
+#[test]
+fn execute_uses_the_current_id_and_hash_after_restart() {
+    use crate::test_support::HASH_A;
+    let backend = FakeActionBackend {
+        detail: Mutex::new(Some(torrent_with_hash(99, HASH_A, 6, 1.0))),
+        ..Default::default()
+    };
+    let actions = [CompiledAction::Execute {
+        command: "notify".into(),
+        args: vec!["{id}".into(), "{hash}".into()],
+    }];
+
+    // The batch was made when A still had ID 7.
+    execute_compiled_actions(&backend, &torrent_with_hash(7, HASH_A, 6, 1.0), &actions).unwrap();
+
+    assert_eq!(backend.calls()[1], format!("command:notify:99,{HASH_A}"));
 }

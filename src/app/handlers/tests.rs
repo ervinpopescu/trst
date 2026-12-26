@@ -32,6 +32,7 @@ fn empty_app() -> App {
 fn torrent_in_list(app: &mut App) {
     app.torrents = vec![Torrent {
         id: 1,
+        hash_string: "a".repeat(40),
         ..Default::default()
     }];
     app.rebuild_filter();
@@ -1445,6 +1446,7 @@ fn enter_and_details_open_the_requested_torrent_from_rpc() {
         &mut files_app,
         vec![Torrent {
             id: 7,
+            hash_string: "a".repeat(40),
             name: "stale".into(),
             ..Default::default()
         }],
@@ -1461,7 +1463,7 @@ fn enter_and_details_open_the_requested_torrent_from_rpc() {
     assert!(files_app.file_selected.is_empty());
     assert_eq!(
         files_server.request().arguments()["ids"],
-        serde_json::json!([7])
+        serde_json::json!(["a".repeat(40)])
     );
 
     let details_server = ScriptedServer::start(vec![success(serde_json::json!({
@@ -1472,6 +1474,7 @@ fn enter_and_details_open_the_requested_torrent_from_rpc() {
         &mut details_app,
         vec![Torrent {
             id: 9,
+            hash_string: "a".repeat(40),
             ..Default::default()
         }],
     );
@@ -1494,6 +1497,7 @@ fn missing_torrent_from_daemon_surfaces_user_facing_error() {
         &mut app,
         vec![Torrent {
             id: 5,
+            hash_string: "a".repeat(40),
             ..Default::default()
         }],
     );
@@ -1633,12 +1637,12 @@ fn add_and_change_location_submit_trimmed_modal_values() {
     );
     app.modal = Some(Modal::ChangeLocation {
         location: " /archive ".into(),
-        targets: vec![TorrentRef::Id(4)],
+        targets: vec![TorrentRef::Hash("a".repeat(40))],
     });
     app.handle_add_input(make_key(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(
         server.request().arguments(),
-        &serde_json::json!({"ids": [4], "location": "/archive", "move": true})
+        &serde_json::json!({"ids": ["a".repeat(40)], "location": "/archive", "move": true})
     );
 }
 
@@ -1657,7 +1661,7 @@ fn label_submission_normalizes_values_then_refreshes_torrents() {
         }],
     );
     app.label_editing = true;
-    app.label_targets = vec![TorrentRef::Id(6)];
+    app.label_targets = vec![TorrentRef::Hash("a".repeat(40))];
     app.label_input = " linux, , iso ".into();
 
     app.handle_label_input();
@@ -2188,4 +2192,93 @@ fn pause_after_session_change_refuses_stale_numeric_id_and_prefers_hash() {
     let stop_req = server.request();
     assert_eq!(stop_req.method(), "torrent-stop");
     assert_eq!(stop_req.arguments()["ids"], serde_json::json!([hash_a]));
+}
+
+#[test]
+fn files_and_details_open_by_hash_when_restart_reuses_the_id() {
+    use crate::test_support::{HASH_A, restarted_daemon};
+    for key in [KeyCode::Enter, KeyCode::Tab] {
+        let server = restarted_daemon("/a", "/b");
+        let mut app = app_for_server(&server);
+        let stale = Torrent {
+            id: 7,
+            hash_string: HASH_A.into(),
+            ..Default::default()
+        };
+        set_torrents(&mut app, vec![stale.clone()]);
+        app.handle_torrent_list_key(make_key(key, KeyModifiers::NONE));
+        assert_eq!(app.detail_torrent.as_ref().unwrap().name, "alpha");
+
+        // A row without a hash is refused before any request.
+        server.received();
+        app.view = View::TorrentList;
+        set_torrents(
+            &mut app,
+            vec![Torrent {
+                hash_string: String::new(),
+                ..stale
+            }],
+        );
+        app.handle_torrent_list_key(make_key(key, KeyModifiers::NONE));
+        assert_eq!(app.view, View::TorrentList);
+        assert_eq!(
+            app.last_error.as_deref(),
+            Some("cannot open torrent: missing hashString")
+        );
+        assert!(server.received().is_empty());
+    }
+}
+
+#[test]
+fn numeric_id_commands_need_the_session_epoch_of_the_list() {
+    use crate::test_support::Response;
+    let commands = [
+        (View::TorrentList, KeyCode::Char('t'), "torrent-reannounce"),
+        (View::TorrentList, KeyCode::Char('v'), "torrent-verify"),
+        (View::TorrentList, KeyCode::Char('K'), "queue-move-up"),
+        (View::TorrentList, KeyCode::Char('J'), "queue-move-down"),
+        (View::TorrentList, KeyCode::Char('e'), "torrent-set"),
+        (View::TorrentList, KeyCode::Char('p'), "torrent-stop"),
+        (View::Files, KeyCode::Char('t'), "torrent-reannounce"),
+        (View::Details, KeyCode::Char('t'), "torrent-reannounce"),
+    ];
+    for (view, code, method) in commands {
+        let server = ScriptedServer::start(vec![
+            Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
+            success(serde_json::json!({"torrents": [{"id": 7, "status": 4}]})),
+            success(serde_json::json!({})),
+            Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
+            success(serde_json::json!({})),
+            // Only a command that ignores the session epoch gets this answer.
+            success(serde_json::json!({})),
+        ]);
+        let mut app = app_for_server(&server);
+        app.refresh_torrents();
+        app.detail_torrent = Some(app.torrents[0].clone());
+        app.view = view;
+        let mods = match code {
+            KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
+            _ => KeyModifiers::NONE,
+        };
+
+        // Same session: the numeric ID is a valid fallback.
+        app.handle_key(make_key(code, mods));
+        assert_eq!(app.last_error, None, "{view:?} {method}");
+        let sent = server.received().pop().unwrap();
+        assert_eq!(sent.method(), method, "{view:?}");
+        assert_eq!(sent.arguments()["ids"], serde_json::json!([7]));
+
+        // Another request sees the restart before the list is refreshed.
+        app.client.session_stats().unwrap();
+        server.received();
+        app.handle_key(make_key(code, mods));
+        assert!(
+            app.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("daemon session changed")),
+            "{view:?} {method}: {:?}",
+            app.last_error
+        );
+        assert!(server.received().is_empty(), "{view:?} {method}");
+    }
 }

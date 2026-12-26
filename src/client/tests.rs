@@ -302,7 +302,7 @@ fn interrupted_input_uses_decreasing_remaining_budget() {
         .inner
         .seen_timeouts
         .iter()
-        .map(|timeout| (*timeout.after).into())
+        .map(|timeout| *timeout.after)
         .collect();
     assert_eq!(
         seen,
@@ -529,13 +529,21 @@ fn torrent_queries_send_fields_and_deserialize_results() {
         json!(["id", "name", "downloadDir"])
     );
 
-    let torrent = client.get_torrent(8, &["id", "name"]).unwrap().unwrap();
+    let torrent = client
+        .get_torrent_by_hash(&"b".repeat(40), &["id", "name"])
+        .unwrap()
+        .unwrap();
     assert_eq!((torrent.id, torrent.name.as_str()), (8, "beta"));
     let one = server.request();
-    assert_eq!(one.arguments()["ids"], json!([8]));
+    assert_eq!(one.arguments()["ids"], json!(["b".repeat(40)]));
     assert_eq!(one.arguments()["fields"], json!(["id", "name"]));
 
-    assert!(client.get_torrent(99, &["id"]).unwrap().is_none());
+    assert!(
+        client
+            .get_torrent_by_hash(&"c".repeat(40), &["id"])
+            .unwrap()
+            .is_none()
+    );
     server.request();
 }
 
@@ -574,30 +582,36 @@ fn torrent_actions_emit_expected_rpc_payloads() {
     for (method, invoke) in [
         (
             "torrent-start",
-            TransmissionClient::start as fn(&TransmissionClient, &[i64]) -> _,
+            TransmissionClient::start_refs
+                as fn(&TransmissionClient, &[TorrentRef], Option<u64>) -> _,
         ),
-        ("torrent-stop", TransmissionClient::stop),
-        ("torrent-verify", TransmissionClient::verify),
-        ("torrent-reannounce", TransmissionClient::reannounce),
+        ("torrent-stop", TransmissionClient::stop_refs),
+        ("torrent-verify", TransmissionClient::verify_refs),
+        ("torrent-reannounce", TransmissionClient::reannounce_refs),
     ] {
-        invoke(&client, &[2, 5]).unwrap();
+        invoke(&client, &[TorrentRef::Id(2), TorrentRef::Id(5)], Some(0)).unwrap();
         let request = server.request();
         assert_eq!(request.method(), method);
         assert_eq!(request.arguments(), &json!({"ids": [2, 5]}));
     }
 
-    client.remove(&[2], false).unwrap();
+    let hash = TorrentRef::Hash("a".repeat(40));
+    client
+        .remove_refs(std::slice::from_ref(&hash), false)
+        .unwrap();
     let keep = server.request();
     assert_eq!(keep.method(), "torrent-remove");
     assert_eq!(
         keep.arguments(),
-        &json!({"ids": [2], "delete-local-data": false})
+        &json!({"ids": [hash], "delete-local-data": false})
     );
 
-    client.remove(&[5], true).unwrap();
+    client
+        .remove_refs(std::slice::from_ref(&hash), true)
+        .unwrap();
     assert_eq!(
         server.request().arguments(),
-        &json!({"ids": [5], "delete-local-data": true})
+        &json!({"ids": [hash], "delete-local-data": true})
     );
 
     client.add("magnet:?xt=urn:btih:abc", None).unwrap();
@@ -624,29 +638,35 @@ fn torrent_actions_emit_expected_rpc_payloads() {
         &json!({"metainfo": "ZGF0YQ==", "download-dir": "/incoming"})
     );
 
-    client.set_sequential(&[9], true).unwrap();
+    client
+        .set_sequential_refs(&[TorrentRef::Id(9)], true, Some(0))
+        .unwrap();
     assert_eq!(
         server.request().arguments(),
         &json!({"ids": [9], "sequential_download": true})
     );
-    client.queue_move("queue-move-top", &[9]).unwrap();
+    client
+        .queue_move_refs("queue-move-top", &[TorrentRef::Id(9)], Some(0))
+        .unwrap();
     let queue = server.request();
     assert_eq!(queue.method(), "queue-move-top");
     assert_eq!(queue.arguments(), &json!({"ids": [9]}));
 
     client
-        .set_labels(&[9], &["linux".into(), "iso".into()])
+        .set_labels_refs(std::slice::from_ref(&hash), &["linux".into(), "iso".into()])
         .unwrap();
     assert_eq!(
         server.request().arguments(),
-        &json!({"ids": [9], "labels": ["linux", "iso"]})
+        &json!({"ids": [hash], "labels": ["linux", "iso"]})
     );
-    client.set_location(&[9], "/archive", true).unwrap();
+    client
+        .set_location_refs(std::slice::from_ref(&hash), "/archive", true)
+        .unwrap();
     let location = server.request();
     assert_eq!(location.method(), "torrent-set-location");
     assert_eq!(
         location.arguments(),
-        &json!({"ids": [9], "location": "/archive", "move": true})
+        &json!({"ids": [hash], "location": "/archive", "move": true})
     );
 }
 
@@ -655,9 +675,10 @@ fn file_priority_payload_groups_wanted_and_unwanted_files() {
     let server = ScriptedServer::start(vec![success(json!({})), success(json!({}))]);
     let client = client(&server);
 
+    let hash = TorrentRef::Hash("a".repeat(40));
     client
-        .set_file_priorities(
-            41,
+        .set_file_priorities_refs(
+            std::slice::from_ref(&hash),
             &[
                 (0, FilePriority::High),
                 (1, FilePriority::Normal),
@@ -671,7 +692,7 @@ fn file_priority_payload_groups_wanted_and_unwanted_files() {
     assert_eq!(
         request.arguments(),
         &json!({
-            "ids": [41],
+            "ids": [hash],
             "priority-high": [0],
             "priority-normal": [1],
             "priority-low": [2],
@@ -680,8 +701,10 @@ fn file_priority_payload_groups_wanted_and_unwanted_files() {
         })
     );
 
-    client.set_file_priorities(41, &[]).unwrap();
-    assert_eq!(server.request().arguments(), &json!({"ids": [41]}));
+    client
+        .set_file_priorities_refs(std::slice::from_ref(&hash), &[])
+        .unwrap();
+    assert_eq!(server.request().arguments(), &json!({"ids": [hash]}));
 }
 
 #[test]
@@ -736,7 +759,7 @@ fn numeric_id_mutations_refuse_retry_when_session_id_changes() {
         // Establish initial session ID sid-1.
         Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
         Response::json(json!({"result": "success", "arguments": {"torrents": []}})),
-        // Simulate daemon restart on numeric-ID remove -> must NOT auto-retry!
+        // Simulate daemon restart on numeric-ID verify -> must NOT auto-retry!
         Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
         // Hash-based remove IS allowed to retry across sid-2 -> sid-3.
         Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-3"),
@@ -746,7 +769,7 @@ fn numeric_id_mutations_refuse_retry_when_session_id_changes() {
     client.get_torrents(TORRENT_LIST_FIELDS).unwrap();
 
     let err = client
-        .set_location_refs(&[TorrentRef::Id(1)], "/moved", true)
+        .verify_refs(&[TorrentRef::Id(1)], Some(0))
         .unwrap_err();
     assert!(
         err.contains("daemon session changed"),
@@ -763,7 +786,7 @@ fn numeric_id_mutations_refuse_retry_when_session_id_changes() {
     let _init_409 = server.request();
     let _init_get = server.request();
     let refused_req = server.request();
-    assert_eq!(refused_req.method(), "torrent-set-location");
+    assert_eq!(refused_req.method(), "torrent-verify");
     let hash_409 = server.request();
     assert_eq!(hash_409.method(), "torrent-remove");
     let hash_retry = server.request();
@@ -785,17 +808,17 @@ fn concurrent_session_change_does_not_replay_numeric_mutation_on_new_session() {
     let (inflight_tx, inflight_rx) = std::sync::mpsc::channel();
     let release_409 = Arc::new(Barrier::new(2));
     let release_409_srv = Arc::clone(&release_409);
-    let recorded: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     let recorded_srv = Arc::clone(&recorded);
 
     let server_handle = thread::spawn(move || {
         // Expect 5 HTTP calls if safe:
         // 1) torrent-get (no sid) -> 409 sid-1
         // 2) torrent-get (sid-1) -> 200 OK
-        // 3) torrent-set-location (sid-1) -> paused until session-stats installs sid-2 -> 409 sid-2
+        // 3) torrent-verify (sid-1) -> paused until session-stats installs sid-2 -> 409 sid-2
         // 4) session-stats (sid-1) -> 409 sid-2
         // 5) session-stats (sid-2) -> 200 OK
-        // If buggy, a 6th call (torrent-set-location on sid-2) arrives.
+        // If buggy, a 6th call (torrent-verify on sid-2) arrives.
         let mut threads = Vec::new();
         listener.set_nonblocking(true).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -864,7 +887,7 @@ fn concurrent_session_change_does_not_replay_numeric_mutation_on_new_session() {
                         None,
                         json!({"result": "success", "arguments": {"torrents": []}}).to_string(),
                     ),
-                    ("torrent-set-location", Some("sid-1")) => {
+                    ("torrent-verify", Some("sid-1")) => {
                         inflight_tx.send(()).unwrap();
                         release_409_srv.wait();
                         (409, "Conflict", Some("sid-2"), String::new())
@@ -903,11 +926,11 @@ fn concurrent_session_change_does_not_replay_numeric_mutation_on_new_session() {
                         let mut buf = [0u8; 4096];
                         let n = extra.read(&mut buf).unwrap_or(0);
                         let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                        if req.contains("torrent-set-location") {
+                        if req.contains("torrent-verify") {
                             recorded_srv
                                 .lock()
                                 .unwrap()
-                                .push(("torrent-set-location".into(), Some("sid-2".into())));
+                                .push(("torrent-verify".into(), Some("sid-2".into())));
                         }
                         break;
                     }
@@ -926,17 +949,16 @@ fn concurrent_session_change_does_not_replay_numeric_mutation_on_new_session() {
     assert_eq!(client.session_epoch(), 0);
 
     let client_mut = std::sync::Arc::clone(&client);
-    let mut_handle =
-        thread::spawn(move || client_mut.set_location_refs(&[TorrentRef::Id(7)], "/moved", true));
+    let mut_handle = thread::spawn(move || client_mut.verify_refs(&[TorrentRef::Id(7)], Some(0)));
 
-    // Wait until torrent-set-location (sent with sid-1) is paused on the server.
+    // Wait until torrent-verify (sent with sid-1) is paused on the server.
     inflight_rx.recv_timeout(Duration::from_secs(2)).unwrap();
 
     // Concurrent session-stats installs sid-2 and bumps epoch to 1 BEFORE the 409 returns.
     client.session_stats().unwrap();
     assert_eq!(client.session_epoch(), 1);
 
-    // Release the paused 409 sid-2 back to torrent-set-location.
+    // Release the paused 409 sid-2 back to torrent-verify.
     release_409.wait();
     let err = mut_handle.join().unwrap().unwrap_err();
     server_handle.join().unwrap();
@@ -948,9 +970,32 @@ fn concurrent_session_change_does_not_replay_numeric_mutation_on_new_session() {
     let calls = recorded.lock().unwrap();
     let replayed = calls
         .iter()
-        .any(|(m, s)| m == "torrent-set-location" && s.as_deref() == Some("sid-2"));
+        .any(|(m, s)| m == "torrent-verify" && s.as_deref() == Some("sid-2"));
     assert!(
         !replayed,
-        "numeric torrent-set-location must not replay on sid-2: {calls:?}"
+        "numeric torrent-verify must not replay on sid-2: {calls:?}"
     );
+}
+
+#[test]
+fn numeric_refs_without_session_epoch_are_refused_before_any_request() {
+    let server = ScriptedServer::start_with(16, |_| success(json!({})));
+    let client = client(&server);
+    let refs = [TorrentRef::Hash("a".repeat(40)), TorrentRef::Id(7)];
+
+    for result in [
+        client.start_refs(&refs, None),
+        client.stop_refs(&refs, None),
+        client.verify_refs(&refs, None),
+        client.reannounce_refs(&refs, None),
+        client.queue_move_refs("queue-move-up", &refs, None),
+        client.set_sequential_refs(&refs, true, None),
+        client.remove_refs(&refs, true),
+        client.set_file_priorities_refs(&refs, &[(0, FilePriority::High)]),
+        client.set_labels_refs(&refs, &[]),
+        client.set_location_refs(&refs, "/moved", true),
+    ] {
+        assert!(result.unwrap_err().contains("numeric torrent ID"));
+    }
+    assert!(server.received().is_empty());
 }

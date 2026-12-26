@@ -30,6 +30,7 @@ fn refresh_detail_missing_torrent_clears_file_state() {
     app.view = View::Files;
     app.detail_torrent = Some(Torrent {
         id: 42,
+        hash_string: "a".repeat(40),
         name: "some-torrent".into(),
         ..Default::default()
     });
@@ -40,7 +41,10 @@ fn refresh_detail_missing_torrent_clears_file_state() {
 
     let request = server.request();
     assert_eq!(request.method(), "torrent-get");
-    assert_eq!(request.arguments()["ids"], serde_json::json!([42]));
+    assert_eq!(
+        request.arguments()["ids"],
+        serde_json::json!(["a".repeat(40)])
+    );
     assert!(app.detail_torrent.is_none());
     assert_eq!(app.file_cursor, 0);
     assert!(app.file_selected.is_empty());
@@ -177,11 +181,19 @@ fn test_drain_detail_ok_some_updates_detail_torrent() {
     let mut app = make_app();
     let t = Torrent {
         id: 42,
+        hash_string: "a".repeat(40),
         name: "updated".into(),
         ..Default::default()
     };
+    app.detail_torrent = Some(Torrent {
+        name: "stale".into(),
+        ..t.clone()
+    });
     app.refresh_tx
-        .send(RefreshMsg::Detail(Box::new(Ok(Some(t)))))
+        .send(RefreshMsg::Detail {
+            hash: "a".repeat(40),
+            result: Box::new(Ok(Some(t))),
+        })
         .unwrap();
     app.drain_results();
 
@@ -195,13 +207,17 @@ fn test_drain_detail_ok_none_resets_to_torrent_list() {
     app.view = View::Files;
     app.detail_torrent = Some(Torrent {
         id: 7,
+        hash_string: "a".repeat(40),
         ..Default::default()
     });
     app.file_cursor = 3;
     app.file_selected.insert(1);
 
     app.refresh_tx
-        .send(RefreshMsg::Detail(Box::new(Ok(None))))
+        .send(RefreshMsg::Detail {
+            hash: "a".repeat(40),
+            result: Box::new(Ok(None)),
+        })
         .unwrap();
     app.drain_results();
 
@@ -213,7 +229,10 @@ fn test_drain_detail_ok_none_resets_to_torrent_list() {
 fn test_drain_detail_err_sets_last_error() {
     let mut app = make_app();
     app.refresh_tx
-        .send(RefreshMsg::Detail(Box::new(Err("timeout".into()))))
+        .send(RefreshMsg::Detail {
+            hash: "a".repeat(40),
+            result: Box::new(Err("timeout".into())),
+        })
         .unwrap();
     app.drain_results();
 
@@ -419,9 +438,10 @@ fn test_drain_results_detail_401_opens_auth_modal() {
     app.refresh_in_flight = true;
     app.pending_credentials_save = Some(("alice".into(), "secret".into()));
     app.refresh_tx
-        .send(RefreshMsg::Detail(Box::new(Err(
-            "HTTP 401 Unauthorized".into()
-        ))))
+        .send(RefreshMsg::Detail {
+            hash: "a".repeat(40),
+            result: Box::new(Err("HTTP 401 Unauthorized".into())),
+        })
         .unwrap();
     app.drain_results();
     assert!(matches!(app.modal, Some(Modal::Auth { .. })));
@@ -572,6 +592,7 @@ fn synchronous_refreshes_surface_transport_errors() {
     let mut app = app_for_server(&detail_server);
     app.detail_torrent = Some(Torrent {
         id: 8,
+        hash_string: "a".repeat(40),
         ..Default::default()
     });
     app.refresh_detail();
@@ -599,6 +620,7 @@ fn synchronous_detail_unauthorized_refresh_discards_pending_credentials() {
     let mut app = app_for_server(&server);
     app.detail_torrent = Some(Torrent {
         id: 42,
+        hash_string: "a".repeat(40),
         ..Default::default()
     });
     app.pending_credentials_save = Some(("alice".into(), "secret".into()));
@@ -610,7 +632,10 @@ fn synchronous_detail_unauthorized_refresh_discards_pending_credentials() {
     assert!(app.last_error.is_none());
     let request = server.request();
     assert_eq!(request.method(), "torrent-get");
-    assert_eq!(request.arguments()["ids"], serde_json::json!([42]));
+    assert_eq!(
+        request.arguments()["ids"],
+        serde_json::json!(["a".repeat(40)])
+    );
 }
 
 #[test]
@@ -624,6 +649,7 @@ fn refresh_detail_updates_torrent_and_clamps_file_cursor() {
     let mut app = app_for_server(&server);
     app.detail_torrent = Some(Torrent {
         id: 8,
+        hash_string: "a".repeat(40),
         ..Default::default()
     });
     app.file_cursor = 7;
@@ -632,7 +658,10 @@ fn refresh_detail_updates_torrent_and_clamps_file_cursor() {
 
     assert_eq!(app.detail_torrent.as_ref().unwrap().name, "updated");
     assert_eq!(app.file_cursor, 0);
-    assert_eq!(server.request().arguments()["ids"], serde_json::json!([8]));
+    assert_eq!(
+        server.request().arguments()["ids"],
+        serde_json::json!(["a".repeat(40)])
+    );
 }
 
 fn wait_for_background_refresh(app: &mut App) {
@@ -686,6 +715,7 @@ fn background_detail_refresh_uses_existing_directory_and_skips_periodic_free_spa
     app.view = View::Details;
     app.detail_torrent = Some(Torrent {
         id: 11,
+        hash_string: "a".repeat(40),
         ..Default::default()
     });
     app.default_download_dir = Some("/existing".into());
@@ -765,7 +795,7 @@ fn test_drain_results_action_complete_ok_and_err() {
     // Send Ok ActionComplete
     app.refresh_tx
         .send(RefreshMsg::ActionComplete {
-            torrent_id: 10,
+            hash: format!("{:040x}", 10),
             kind: crate::events::LifecycleEventKind::Added,
             result: Ok(crate::events::ActionProgress {
                 next_action: 1,
@@ -780,7 +810,7 @@ fn test_drain_results_action_complete_ok_and_err() {
     // Send Err ActionComplete
     app.refresh_tx
         .send(RefreshMsg::ActionComplete {
-            torrent_id: 20,
+            hash: format!("{:040x}", 20),
             kind: crate::events::LifecycleEventKind::DownloadFinished,
             result: Err(crate::events::ActionFailure {
                 progress: crate::events::ActionProgress::default(),
@@ -1349,4 +1379,97 @@ fn delta_without_trackers_invalidates_cached_tracker_flag_and_forces_full_when_n
         .unwrap();
     app.drain_results();
     assert!(!app.have_full_snapshot);
+}
+
+fn detail_of(id: i64, hash: &str, name: &str) -> Torrent {
+    Torrent {
+        id,
+        hash_string: hash.into(),
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn file_delete_prompt_keeps_its_torrent_when_restart_reuses_the_id() {
+    use crate::test_support::{HASH_A, restarted_daemon};
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let file_a = dir_a.path().join("data.bin");
+    let file_b = dir_b.path().join("data.bin");
+    let server = restarted_daemon(
+        dir_a.path().to_str().unwrap(),
+        dir_b.path().to_str().unwrap(),
+    );
+
+    for background in [true, false] {
+        std::fs::write(&file_a, "a").unwrap();
+        std::fs::write(&file_b, "b").unwrap();
+        let mut app = app_for_server(&server);
+        app.view = View::Files;
+        app.detail_torrent = Some(Torrent {
+            download_dir: dir_a.path().to_str().unwrap().into(),
+            files: vec![crate::protocol::TorrentFile {
+                name: "data.bin".into(),
+                ..Default::default()
+            }],
+            ..detail_of(7, HASH_A, "alpha")
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT));
+
+        // The daemon restarts and ID 7 becomes B while the prompt is open.
+        if background {
+            app.trigger_refresh();
+            wait_for_background_refresh(&mut app);
+        } else {
+            app.refresh_detail();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+
+        assert!(file_b.exists(), "B's file must not be deleted");
+        assert!(!file_a.exists(), "A's file is the one the user confirmed");
+        assert_eq!(app.detail_torrent.as_ref().unwrap().id, 9);
+    }
+}
+
+#[test]
+fn removed_detail_torrent_closes_its_file_delete_prompt() {
+    use crate::test_support::HASH_A;
+    let server = ScriptedServer::start_with(8, |_| success(serde_json::json!({"torrents": []})));
+    for background in [true, false] {
+        let mut app = app_for_server(&server);
+        app.view = View::Files;
+        app.detail_torrent = Some(detail_of(7, HASH_A, "alpha"));
+        app.file_cursor = 3;
+        app.file_selected.insert(2);
+        app.handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT));
+
+        if background {
+            app.trigger_refresh();
+            wait_for_background_refresh(&mut app);
+        } else {
+            app.refresh_detail();
+        }
+
+        assert_eq!(app.view, View::TorrentList);
+        assert!(app.modal.is_none(), "the prompt must not outlive A");
+        assert_eq!(app.file_cursor, 0);
+        assert!(app.file_selected.is_empty());
+    }
+}
+
+#[test]
+fn late_detail_result_does_not_replace_another_open_torrent() {
+    use crate::test_support::{HASH_A, HASH_B, restarted_daemon};
+    let server = restarted_daemon("/a", "/b");
+    let mut app = app_for_server(&server);
+    app.view = View::Files;
+    app.detail_torrent = Some(detail_of(9, HASH_A, "alpha"));
+    app.trigger_refresh();
+
+    // The user opens B before the result for A is applied.
+    app.detail_torrent = Some(detail_of(7, HASH_B, "beta"));
+    wait_for_background_refresh(&mut app);
+
+    assert_eq!(app.detail_torrent.as_ref().unwrap().hash_string, HASH_B);
 }
