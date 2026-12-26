@@ -1,5 +1,5 @@
 use crate::client::TransmissionClient;
-use crate::protocol::{FilePriority, TORRENT_DETAIL_FIELDS, Torrent};
+use crate::protocol::{FilePriority, TORRENT_DETAIL_FIELDS, Torrent, TorrentRef};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone)]
@@ -143,19 +143,19 @@ pub fn matches_compiled_rule(t: &Torrent, rule: &CompiledRule) -> bool {
 }
 
 pub trait ActionBackend: Send + Sync {
-    fn set_sequential(&self, id: i64, enabled: bool) -> Result<(), String>;
-    fn get_detail(&self, id: i64) -> Result<Option<Torrent>, String>;
+    fn set_sequential(&self, hash: &str, enabled: bool) -> Result<(), String>;
+    fn get_detail(&self, hash: &str) -> Result<Option<Torrent>, String>;
     fn set_file_priorities(
         &self,
-        id: i64,
+        hash: &str,
         priorities: &[(usize, FilePriority)],
     ) -> Result<(), String>;
-    fn set_labels(&self, id: i64, labels: &[String]) -> Result<(), String>;
-    fn set_location(&self, id: i64, path: &str) -> Result<(), String>;
+    fn set_labels(&self, hash: &str, labels: &[String]) -> Result<(), String>;
+    fn set_location(&self, hash: &str, path: &str) -> Result<(), String>;
     fn run_command(&self, command: &str, args: &[String]) -> Result<(), String>;
-    fn stop(&self, id: i64) -> Result<(), String>;
-    fn start(&self, id: i64) -> Result<(), String>;
-    fn remove(&self, id: i64, delete_local_data: bool) -> Result<(), String>;
+    fn stop(&self, hash: &str) -> Result<(), String>;
+    fn start(&self, hash: &str) -> Result<(), String>;
+    fn remove(&self, hash: &str, delete_local_data: bool) -> Result<(), String>;
 }
 
 pub fn substitute_torrent_vars(value: &str, torrent: &Torrent, current_dir: &str) -> String {
@@ -198,7 +198,18 @@ pub fn execute_compiled_actions_resumable(
         current_dir,
         current_labels,
     };
-    let detail = match backend.get_detail(torrent.id) {
+    if torrent.hash_string.is_empty() {
+        return Err(ActionFailure {
+            progress,
+            kind: ActionFailureKind::MissingTorrent,
+            error: format!(
+                "cannot run event actions for torrent {}: missing hashString",
+                torrent.id
+            ),
+        });
+    }
+    let hash = torrent.hash_string.as_str();
+    let detail = match backend.get_detail(hash) {
         Ok(Some(detail)) => detail,
         Ok(None) => {
             return Err(ActionFailure {
@@ -226,9 +237,7 @@ pub fn execute_compiled_actions_resumable(
 
     for (index, action) in actions.iter().enumerate().skip(start_action) {
         let result = match action {
-            CompiledAction::SetSequential { enabled } => {
-                backend.set_sequential(torrent.id, *enabled)
-            }
+            CompiledAction::SetSequential { enabled } => backend.set_sequential(hash, *enabled),
             CompiledAction::PrioritizeFiles {
                 first_alphabetical,
                 pattern,
@@ -258,7 +267,7 @@ pub fn execute_compiled_actions_resumable(
                 if changes.is_empty() {
                     Ok(())
                 } else {
-                    backend.set_file_priorities(torrent.id, &changes)
+                    backend.set_file_priorities(hash, &changes)
                 }
             }
             CompiledAction::SetLabels { labels } => {
@@ -268,13 +277,13 @@ pub fn execute_compiled_actions_resumable(
                         merged.push(label.clone());
                     }
                 }
-                backend.set_labels(torrent.id, &merged).map(|()| {
+                backend.set_labels(hash, &merged).map(|()| {
                     current_labels = merged;
                 })
             }
             CompiledAction::SetLocation { path } => {
                 let path = substitute_torrent_vars(path, torrent, &current_dir);
-                backend.set_location(torrent.id, &path).map(|()| {
+                backend.set_location(hash, &path).map(|()| {
                     current_dir = path;
                 })
             }
@@ -285,10 +294,10 @@ pub fn execute_compiled_actions_resumable(
                     .collect::<Vec<_>>();
                 backend.run_command(command, &args)
             }
-            CompiledAction::Stop => backend.stop(torrent.id),
-            CompiledAction::Start => backend.start(torrent.id),
+            CompiledAction::Stop => backend.stop(hash),
+            CompiledAction::Start => backend.start(hash),
             CompiledAction::Remove { delete_local_data } => {
-                backend.remove(torrent.id, *delete_local_data)
+                backend.remove(hash, *delete_local_data)
             }
         };
         if let Err(error) = result {
@@ -466,29 +475,42 @@ impl EventScheduler {
         }
     }
 }
+fn require_hash(hash: &str) -> Result<TorrentRef, String> {
+    if hash.is_empty() {
+        Err("cannot run event action: missing hashString".into())
+    } else {
+        Ok(TorrentRef::Hash(hash.to_string()))
+    }
+}
+
 impl ActionBackend for TransmissionClient {
-    fn set_sequential(&self, id: i64, enabled: bool) -> Result<(), String> {
-        TransmissionClient::set_sequential(self, &[id], enabled)
+    fn set_sequential(&self, hash: &str, enabled: bool) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::set_sequential_refs(self, &[target], enabled, None)
     }
 
-    fn get_detail(&self, id: i64) -> Result<Option<Torrent>, String> {
-        TransmissionClient::get_torrent(self, id, TORRENT_DETAIL_FIELDS)
+    fn get_detail(&self, hash: &str) -> Result<Option<Torrent>, String> {
+        require_hash(hash)?;
+        TransmissionClient::get_torrent_by_hash(self, hash, TORRENT_DETAIL_FIELDS)
     }
 
     fn set_file_priorities(
         &self,
-        id: i64,
+        hash: &str,
         priorities: &[(usize, FilePriority)],
     ) -> Result<(), String> {
-        TransmissionClient::set_file_priorities(self, id, priorities)
+        let target = require_hash(hash)?;
+        TransmissionClient::set_file_priorities_refs(self, &[target], priorities)
     }
 
-    fn set_labels(&self, id: i64, labels: &[String]) -> Result<(), String> {
-        TransmissionClient::set_labels(self, &[id], labels)
+    fn set_labels(&self, hash: &str, labels: &[String]) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::set_labels_refs(self, &[target], labels)
     }
 
-    fn set_location(&self, id: i64, path: &str) -> Result<(), String> {
-        TransmissionClient::set_location(self, &[id], path, true)
+    fn set_location(&self, hash: &str, path: &str) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::set_location_refs(self, &[target], path, true)
     }
 
     fn run_command(&self, command: &str, args: &[String]) -> Result<(), String> {
@@ -503,15 +525,19 @@ impl ActionBackend for TransmissionClient {
         }
     }
 
-    fn stop(&self, id: i64) -> Result<(), String> {
-        TransmissionClient::stop(self, &[id])
-    }
-    fn start(&self, id: i64) -> Result<(), String> {
-        TransmissionClient::start(self, &[id])
+    fn stop(&self, hash: &str) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::stop_refs(self, &[target], None)
     }
 
-    fn remove(&self, id: i64, delete_local_data: bool) -> Result<(), String> {
-        TransmissionClient::remove(self, &[id], delete_local_data)
+    fn start(&self, hash: &str) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::start_refs(self, &[target], None)
+    }
+
+    fn remove(&self, hash: &str, delete_local_data: bool) -> Result<(), String> {
+        let target = require_hash(hash)?;
+        TransmissionClient::remove_refs(self, &[target], delete_local_data)
     }
 }
 

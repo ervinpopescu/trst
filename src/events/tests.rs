@@ -36,51 +36,52 @@ impl FakeActionBackend {
 }
 
 impl ActionBackend for FakeActionBackend {
-    fn set_sequential(&self, id: i64, enabled: bool) -> Result<(), String> {
-        self.record(format!("sequential:{id}:{enabled}"))
+    fn set_sequential(&self, hash: &str, enabled: bool) -> Result<(), String> {
+        self.record(format!("sequential:{hash}:{enabled}"))
     }
 
-    fn get_detail(&self, id: i64) -> Result<Option<Torrent>, String> {
-        self.record(format!("detail:{id}"))?;
+    fn get_detail(&self, hash: &str) -> Result<Option<Torrent>, String> {
+        self.record(format!("detail:{hash}"))?;
         Ok(self.detail.lock().unwrap().clone())
     }
 
     fn set_file_priorities(
         &self,
-        id: i64,
+        hash: &str,
         priorities: &[(usize, crate::protocol::FilePriority)],
     ) -> Result<(), String> {
-        self.record(format!("priorities:{id}:{priorities:?}"))
+        self.record(format!("priorities:{hash}:{priorities:?}"))
     }
 
-    fn set_labels(&self, id: i64, labels: &[String]) -> Result<(), String> {
-        self.record(format!("labels:{id}:{}", labels.join(",")))
+    fn set_labels(&self, hash: &str, labels: &[String]) -> Result<(), String> {
+        self.record(format!("labels:{hash}:{}", labels.join(",")))
     }
 
-    fn set_location(&self, id: i64, path: &str) -> Result<(), String> {
-        self.record(format!("location:{id}:{path}"))
+    fn set_location(&self, hash: &str, path: &str) -> Result<(), String> {
+        self.record(format!("location:{hash}:{path}"))
     }
 
     fn run_command(&self, command: &str, args: &[String]) -> Result<(), String> {
         self.record(format!("command:{command}:{}", args.join(",")))
     }
 
-    fn stop(&self, id: i64) -> Result<(), String> {
-        self.record(format!("stop:{id}"))
+    fn stop(&self, hash: &str) -> Result<(), String> {
+        self.record(format!("stop:{hash}"))
     }
 
-    fn start(&self, id: i64) -> Result<(), String> {
-        self.record(format!("start:{id}"))
+    fn start(&self, hash: &str) -> Result<(), String> {
+        self.record(format!("start:{hash}"))
     }
 
-    fn remove(&self, id: i64, delete_local_data: bool) -> Result<(), String> {
-        self.record(format!("remove:{id}:{delete_local_data}"))
+    fn remove(&self, hash: &str, delete_local_data: bool) -> Result<(), String> {
+        self.record(format!("remove:{hash}:{delete_local_data}"))
     }
 }
 
 fn event_torrent(id: i64, status: i64, percent_done: f64) -> Torrent {
     Torrent {
         id,
+        hash_string: format!("{id:040x}"),
         name: format!("torrent-{id}"),
         status,
         percent_done,
@@ -283,10 +284,15 @@ fn test_event_scheduler_cancels_successor_batches_after_remove() {
     assert_eq!(failure.kind, ActionFailureKind::MissingTorrent);
     scheduler.fail(9, failure);
 
+    let hash_9 = format!("{:040x}", 9);
     assert!(scheduler.queues.is_empty());
     assert_eq!(
         backend.calls(),
-        vec!["detail:9", "remove:9:false", "detail:9"]
+        vec![
+            format!("detail:{hash_9}"),
+            format!("remove:{hash_9}:false"),
+            format!("detail:{hash_9}")
+        ]
     );
 }
 
@@ -417,6 +423,7 @@ fn test_execute_compiled_actions_all_variants_and_errors() {
 
     let torrent = Torrent {
         id: 5,
+        hash_string: format!("{:040x}", 5),
         name: "TestTorrent".into(),
         download_dir: "/initial".into(),
         labels: vec!["existing".into()],
@@ -472,14 +479,15 @@ fn test_execute_compiled_actions_all_variants_and_errors() {
         &vec!["existing".to_string(), "newlabel".to_string()]
     );
 
+    let hash_5 = format!("{:040x}", 5);
     let calls = backend.calls();
-    assert!(calls.contains(&"sequential:5:true".to_string()));
-    assert!(calls.contains(&"labels:5:existing,newlabel".to_string()));
-    assert!(calls.contains(&"location:5:/moved/TestTorrent".to_string()));
+    assert!(calls.contains(&format!("sequential:{hash_5}:true")));
+    assert!(calls.contains(&format!("labels:{hash_5}:existing,newlabel")));
+    assert!(calls.contains(&format!("location:{hash_5}:/moved/TestTorrent")));
     assert!(calls.contains(&"command:echo:5,TestTorrent,/moved/TestTorrent".to_string()));
-    assert!(calls.contains(&"stop:5".to_string()));
-    assert!(calls.contains(&"start:5".to_string()));
-    assert!(calls.contains(&"remove:5:true".to_string()));
+    assert!(calls.contains(&format!("stop:{hash_5}")));
+    assert!(calls.contains(&format!("start:{hash_5}")));
+    assert!(calls.contains(&format!("remove:{hash_5}:true")));
 
     // Test error when get_detail returns Err
     let backend_err = FakeActionBackend {
@@ -524,16 +532,19 @@ fn test_transmission_client_action_backend_impl() {
         Response::json(serde_json::json!({"result": "success", "arguments": {}})), // remove
     ]);
 
+    let hash = "1111111111111111111111111111111111111111";
     let client = TransmissionClient::new(&server.url, None, None);
-    assert!(ActionBackend::set_sequential(&client, 1, true).is_ok());
-    let detail = ActionBackend::get_detail(&client, 1).unwrap().unwrap();
+    assert!(ActionBackend::set_sequential(&client, hash, true).is_ok());
+    let detail = ActionBackend::get_detail(&client, hash).unwrap().unwrap();
     assert_eq!(detail.name, "srv_torrent");
-    assert!(ActionBackend::set_file_priorities(&client, 1, &[(0, FilePriority::High)]).is_ok());
-    assert!(ActionBackend::set_labels(&client, 1, &["tag".into()]).is_ok());
-    assert!(ActionBackend::set_location(&client, 1, "/new").is_ok());
-    assert!(ActionBackend::stop(&client, 1).is_ok());
-    assert!(ActionBackend::start(&client, 1).is_ok());
-    assert!(ActionBackend::remove(&client, 1, false).is_ok());
+    assert!(ActionBackend::set_file_priorities(&client, hash, &[(0, FilePriority::High)]).is_ok());
+    assert!(ActionBackend::set_labels(&client, hash, &["tag".into()]).is_ok());
+    assert!(ActionBackend::set_location(&client, hash, "/new").is_ok());
+    assert!(ActionBackend::stop(&client, hash).is_ok());
+    assert!(ActionBackend::start(&client, hash).is_ok());
+    assert!(ActionBackend::remove(&client, hash, false).is_ok());
+    assert!(ActionBackend::remove(&client, "", true).is_err());
+    assert!(ActionBackend::get_detail(&client, "").is_err());
 
     assert!(ActionBackend::run_command(&client, "echo", &["hello".into()]).is_ok());
     assert!(ActionBackend::run_command(&client, "nonexistent_cmd_xyz_123", &[]).is_err());
@@ -547,6 +558,7 @@ fn test_constructors_and_missing_torrent_handling() {
 
     let torrent = Torrent {
         id: 99,
+        hash_string: format!("{:040x}", 99),
         name: "MissingTorrent".into(),
         ..Default::default()
     };
@@ -639,6 +651,7 @@ fn test_events_coverage_completion() {
 
     let torrent = Torrent {
         id: 12,
+        hash_string: format!("{:040x}", 12),
         name: "PatternTorrent".into(),
         download_dir: "/downloads".into(),
         files: vec![TorrentFile {
@@ -743,6 +756,7 @@ fn test_event_automation_audit_trail_generation() {
     // Torrent A: Anime Torrent added
     let torrent_a = Torrent {
         id: 101,
+        hash_string: format!("{:040x}", 101),
         name: "Frieren Beyond Journeys End - 01.mkv".into(),
         status: 0, // Stopped
         percent_done: 0.0,
@@ -778,6 +792,7 @@ fn test_event_automation_audit_trail_generation() {
     // Torrent B: Movies/TV Torrent starting download
     let torrent_b = Torrent {
         id: 202,
+        hash_string: format!("{:040x}", 202),
         name: "Inception.2010.1080p.mkv".into(),
         status: 4, // Downloading
         percent_done: 0.1,
@@ -788,6 +803,7 @@ fn test_event_automation_audit_trail_generation() {
     // Torrent C: Episode finishing download
     let torrent_c_before = Torrent {
         id: 303,
+        hash_string: format!("{:040x}", 303),
         name: "The.Simpsons.S35E05.1080p.mkv".into(),
         status: 4, // Downloading
         percent_done: 0.99,
@@ -796,6 +812,7 @@ fn test_event_automation_audit_trail_generation() {
     };
     let torrent_c_after = Torrent {
         id: 303,
+        hash_string: format!("{:040x}", 303),
         name: "The.Simpsons.S35E05.1080p.mkv".into(),
         status: 6, // Seeding / Done
         percent_done: 1.0,
@@ -977,4 +994,232 @@ fn test_event_automation_audit_trail_generation() {
             evidence_path.display()
         );
     }
+}
+
+#[test]
+fn retry_remove_with_local_data_targets_hash_across_restart() {
+    use crate::test_support::{Response, ScriptedServer};
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    let server = ScriptedServer::start(vec![
+        // Attempt 1 under sid-1: get_detail returns torrent A, remove fails with 503.
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
+        Response::json(serde_json::json!({
+            "result": "success",
+            "arguments": {
+                "torrents": [{
+                    "id": 1,
+                    "hashString": hash_a,
+                    "name": "alpha",
+                    "downloadDir": "/downloads",
+                    "labels": []
+                }]
+            }
+        })),
+        Response::status(503, "Service Unavailable"),
+        // Server restarts with sid-2 where numeric id 1 is now torrent B (hash_b).
+        // Retry calls get_detail then remove(delete-local-data: true): both must send hash_a.
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
+        Response::json(serde_json::json!({
+            "result": "success",
+            "arguments": {
+                "torrents": [{
+                    "id": 2,
+                    "hashString": hash_a,
+                    "name": "alpha",
+                    "downloadDir": "/downloads",
+                    "labels": []
+                }]
+            }
+        })),
+        Response::json(serde_json::json!({"result": "success", "arguments": {}})),
+    ]);
+    let client = TransmissionClient::new(&server.url, None, None);
+    let torrent_a = Torrent {
+        id: 1,
+        hash_string: hash_a.into(),
+        name: "alpha".into(),
+        download_dir: "/downloads".into(),
+        ..Default::default()
+    };
+    let actions = vec![CompiledAction::Remove {
+        delete_local_data: true,
+    }];
+
+    // Attempt 1 fails on remove.
+    let failure = execute_compiled_actions_resumable(&client, &torrent_a, &actions, 0, None, None)
+        .unwrap_err();
+    assert_eq!(failure.kind, ActionFailureKind::Retryable);
+    assert_eq!(failure.progress.next_action, 0);
+
+    // Retry under sid-2 where id 1 belongs to hash_b.
+    let res = execute_compiled_actions_resumable(
+        &client,
+        &torrent_a,
+        &actions,
+        failure.progress.next_action,
+        failure.progress.current_dir,
+        failure.progress.current_labels,
+    );
+    assert!(res.is_ok(), "retry should succeed: {res:?}");
+
+    let _init_409 = server.request();
+    let get1 = server.request();
+    assert_eq!(get1.method(), "torrent-get");
+    assert_eq!(get1.arguments()["ids"], serde_json::json!([hash_a]));
+    let rem1 = server.request();
+    assert_eq!(rem1.method(), "torrent-remove");
+    assert_eq!(rem1.arguments()["ids"], serde_json::json!([hash_a]));
+    assert_eq!(
+        rem1.arguments()["delete-local-data"],
+        serde_json::json!(true)
+    );
+    let _restart_409 = server.request();
+    let get2 = server.request();
+    assert_eq!(get2.method(), "torrent-get");
+    assert_eq!(get2.arguments()["ids"], serde_json::json!([hash_a]));
+    let rem2 = server.request();
+    assert_eq!(rem2.method(), "torrent-remove");
+    assert_eq!(rem2.arguments()["ids"], serde_json::json!([hash_a]));
+    assert_eq!(
+        rem2.arguments()["delete-local-data"],
+        serde_json::json!(true)
+    );
+    assert_ne!(hash_a, hash_b);
+}
+
+#[test]
+fn retry_mid_action_list_uses_hash_across_restart() {
+    use crate::test_support::{Response, ScriptedServer};
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    let server = ScriptedServer::start(vec![
+        // Attempt 1 under sid-1:
+        // get_detail OK -> action 0 (set_sequential) OK -> action 1 (set_labels) fails 503.
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
+        Response::json(serde_json::json!({
+            "result": "success",
+            "arguments": {
+                "torrents": [{
+                    "id": 7,
+                    "hashString": hash_a,
+                    "name": "alpha",
+                    "downloadDir": "/downloads",
+                    "labels": ["initial"]
+                }]
+            }
+        })),
+        Response::json(serde_json::json!({"result": "success", "arguments": {}})),
+        Response::status(503, "Service Unavailable"),
+        // Server restarts with sid-2 (id 7 now belongs to another torrent).
+        // Retry resumes at action 1: get_detail -> set_labels -> set_location -> stop.
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
+        Response::json(serde_json::json!({
+            "result": "success",
+            "arguments": {
+                "torrents": [{
+                    "id": 99,
+                    "hashString": hash_a,
+                    "name": "alpha",
+                    "downloadDir": "/downloads",
+                    "labels": ["initial"]
+                }]
+            }
+        })),
+        Response::json(serde_json::json!({"result": "success", "arguments": {}})),
+        Response::json(serde_json::json!({"result": "success", "arguments": {}})),
+        Response::json(serde_json::json!({"result": "success", "arguments": {}})),
+    ]);
+    let client = TransmissionClient::new(&server.url, None, None);
+    let torrent_a = Torrent {
+        id: 7,
+        hash_string: hash_a.into(),
+        name: "alpha".into(),
+        download_dir: "/downloads".into(),
+        labels: vec!["initial".into()],
+        ..Default::default()
+    };
+    let actions = vec![
+        CompiledAction::SetSequential { enabled: true },
+        CompiledAction::SetLabels {
+            labels: vec!["done".into()],
+        },
+        CompiledAction::SetLocation {
+            path: "/archive/{id}".into(),
+        },
+        CompiledAction::Stop,
+    ];
+
+    let failure = execute_compiled_actions_resumable(&client, &torrent_a, &actions, 0, None, None)
+        .unwrap_err();
+    assert_eq!(failure.kind, ActionFailureKind::Retryable);
+    assert_eq!(
+        failure.progress.next_action, 1,
+        "retry must resume at failed middle action"
+    );
+
+    let done = execute_compiled_actions_resumable(
+        &client,
+        &torrent_a,
+        &actions,
+        failure.progress.next_action,
+        failure.progress.current_dir,
+        failure.progress.current_labels,
+    )
+    .expect("retry should complete remaining actions");
+    assert_eq!(done.next_action, actions.len());
+    assert_eq!(done.current_dir.as_deref(), Some("/archive/7"));
+
+    let _init_409 = server.request();
+    let get1 = server.request();
+    assert_eq!(get1.arguments()["ids"], serde_json::json!([hash_a]));
+    let seq1 = server.request();
+    assert_eq!(seq1.arguments()["ids"], serde_json::json!([hash_a]));
+    let lbl1 = server.request();
+    assert_eq!(lbl1.arguments()["ids"], serde_json::json!([hash_a]));
+
+    let _restart_409 = server.request();
+    let get2 = server.request();
+    assert_eq!(get2.arguments()["ids"], serde_json::json!([hash_a]));
+    let lbl2 = server.request();
+    assert_eq!(lbl2.method(), "torrent-set");
+    assert_eq!(lbl2.arguments()["ids"], serde_json::json!([hash_a]));
+    let loc2 = server.request();
+    assert_eq!(loc2.method(), "torrent-set-location");
+    assert_eq!(loc2.arguments()["ids"], serde_json::json!([hash_a]));
+    // `{id}` substitution stays numeric.
+    assert_eq!(
+        loc2.arguments()["location"],
+        serde_json::json!("/archive/7")
+    );
+    let stop2 = server.request();
+    assert_eq!(stop2.method(), "torrent-stop");
+    assert_eq!(stop2.arguments()["ids"], serde_json::json!([hash_a]));
+}
+
+#[test]
+fn event_actions_refuse_torrent_without_hash() {
+    let backend = FakeActionBackend::default();
+    let torrent = Torrent {
+        id: 42,
+        name: "no-hash".into(),
+        ..Default::default()
+    };
+    let actions = vec![CompiledAction::Remove {
+        delete_local_data: true,
+    }];
+
+    let err = execute_compiled_actions_resumable(&backend, &torrent, &actions, 0, None, None)
+        .unwrap_err();
+    assert!(
+        err.error.contains("missing hashString"),
+        "unexpected error: {}",
+        err.error
+    );
+    assert_eq!(err.kind, ActionFailureKind::MissingTorrent);
+    assert!(
+        backend.calls().is_empty(),
+        "no backend call may run without hashString"
+    );
 }

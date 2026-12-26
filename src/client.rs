@@ -323,6 +323,18 @@ impl TransmissionClient {
         Ok(parsed.torrents.into_iter().next())
     }
 
+    /// Fetches a single torrent by stable `hashString` with the requested JSON-RPC fields.
+    pub fn get_torrent_by_hash(
+        &self,
+        hash: &str,
+        fields: &[&str],
+    ) -> Result<Option<Torrent>, String> {
+        let args = json!({ "ids": [hash], "fields": fields });
+        let (parsed, _epoch): (TorrentsArgs, u64) =
+            self.rpc_typed_with_epoch("torrent-get", Some(args))?;
+        Ok(parsed.torrents.into_iter().next())
+    }
+
     fn refs_all_hashes(refs: &[TorrentRef]) -> bool {
         refs.iter().all(|r| matches!(r, TorrentRef::Hash(_)))
     }
@@ -467,6 +479,15 @@ impl TransmissionClient {
         torrent_id: i64,
         priorities: &[(usize, FilePriority)],
     ) -> Result<(), String> {
+        self.set_file_priorities_refs(&[TorrentRef::Id(torrent_id)], priorities)
+    }
+
+    /// Sets file priority levels and wanted/unwanted flags for files using stable `TorrentRef`s.
+    pub fn set_file_priorities_refs(
+        &self,
+        refs: &[TorrentRef],
+        priorities: &[(usize, FilePriority)],
+    ) -> Result<(), String> {
         let mut high = vec![];
         let mut normal = vec![];
         let mut low = vec![];
@@ -493,7 +514,7 @@ impl TransmissionClient {
             }
         }
 
-        let mut args = json!({ "ids": [torrent_id] });
+        let mut args = json!({ "ids": refs });
         let obj = args.as_object_mut().unwrap();
         if !high.is_empty() {
             obj.insert("priority-high".into(), json!(high));
@@ -511,7 +532,7 @@ impl TransmissionClient {
             obj.insert("files-unwanted".into(), json!(unwanted));
         }
 
-        self.rpc_with_session_guard("torrent-set", Some(args), false, None)?;
+        self.rpc_with_session_guard("torrent-set", Some(args), Self::refs_all_hashes(refs), None)?;
         Ok(())
     }
 
