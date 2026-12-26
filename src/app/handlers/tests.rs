@@ -1915,6 +1915,58 @@ fn remove_and_delete_refuse_torrent_with_missing_hash_string() {
 }
 
 #[test]
+fn change_location_prefills_from_single_selected_row() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    set_torrents(
+        &mut app,
+        vec![
+            Torrent {
+                id: 1,
+                name: "a".into(),
+                download_dir: "/first".into(),
+                ..Default::default()
+            },
+            Torrent {
+                id: 2,
+                name: "b".into(),
+                download_dir: "/second".into(),
+                ..Default::default()
+            },
+        ],
+    );
+    app.cursor = 0;
+    app.selected.insert(1);
+
+    app.handle_torrent_list_key(make_key(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::ChangeLocation {
+            ref location,
+            ref targets,
+        }) if location == "/second" && targets == &[TorrentRef::Id(2)]
+    ));
+}
+
+#[test]
+fn label_editing_esc_clears_captured_targets() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    app.label_editing = true;
+    app.label_input = "tag".into();
+    app.label_targets = vec![TorrentRef::Hash("aaaa".into())];
+
+    app.handle_torrent_list_key(make_key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.label_editing);
+    assert!(app.label_input.is_empty());
+    assert!(app.label_targets.is_empty());
+}
+
+#[test]
 fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
     let server = ScriptedServer::start(vec![
         success(serde_json::json!({})),

@@ -953,3 +953,74 @@ fn successful_delta_clears_previous_error_and_discovers_download_dir() {
     assert_eq!(app.default_download_dir.as_deref(), Some("/new-dl"));
     assert!(app.dirty);
 }
+
+#[test]
+fn delta_refresh_discovers_dir_and_handles_auth_error_and_event_rules() {
+    let server = ScriptedServer::start(vec![
+        success(serde_json::json!({
+            "torrents": [{"id": 9, "name": "delta-item", "downloadDir": "/delta-dl"}],
+            "removed": []
+        })),
+        success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+        success(serde_json::json!({"path": "/delta-dl", "size-bytes": 512})),
+    ]);
+    let mut app = app_for_server(&server);
+    app.have_full_snapshot = true;
+    app.last_session_epoch = app.client.session_epoch();
+    app.last_sync_at = Some(Instant::now());
+    app.events
+        .on_torrent_added
+        .push(crate::events::CompiledRule {
+            require_labels: None,
+            require_tracker: None,
+            name_pattern: None,
+            actions: Vec::new(),
+        });
+
+    app.trigger_refresh();
+    wait_for_background_refresh(&mut app);
+
+    assert_eq!(app.default_download_dir.as_deref(), Some("/delta-dl"));
+    assert_eq!(app.free.as_ref().unwrap().size_bytes, 512);
+    assert_eq!(app.torrents.len(), 1);
+    assert_eq!(app.torrents[0].id, 9);
+
+    // HTTP 401 on delta clears pending credentials and forces full resync.
+    app.pending_credentials_save = Some(("user".into(), "pass".into()));
+    app.refresh_tx
+        .send(RefreshMsg::TorrentsDelta(Err(
+            "HTTP 401 Unauthorized".into()
+        )))
+        .unwrap();
+    app.drain_results();
+    assert!(!app.have_full_snapshot);
+    assert!(app.pending_credentials_save.is_none());
+}
+
+#[cfg(feature = "rsync")]
+#[test]
+fn trigger_refresh_on_rsync_view_uses_full_then_delta() {
+    let server = ScriptedServer::start(vec![
+        success(serde_json::json!({"torrents": [{"id": 1, "name": "a", "downloadDir": "/dl"}]})),
+        success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+        success(serde_json::json!({"path": "/dl", "size-bytes": 100})),
+        success(serde_json::json!({"torrents": [], "removed": []})),
+        success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+    ]);
+    let mut app = app_for_server(&server);
+    app.view = View::Rsync;
+
+    app.trigger_refresh();
+    wait_for_background_refresh(&mut app);
+    assert!(app.have_full_snapshot);
+
+    app.trigger_refresh();
+    wait_for_background_refresh(&mut app);
+
+    let full_req = server.request();
+    assert!(full_req.arguments().get("ids").is_none());
+    let _stats1 = server.request();
+    let _free1 = server.request();
+    let delta_req = server.request();
+    assert_eq!(delta_req.arguments()["ids"], "recently-active");
+}
