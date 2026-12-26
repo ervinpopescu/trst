@@ -19,6 +19,25 @@ pub struct RpcResponse {
     pub tag: Option<u64>,
 }
 
+/// Typed RPC response envelope for single-pass deserialization without a DOM intermediary.
+#[derive(Deserialize)]
+pub struct RpcEnvelope<T> {
+    pub result: String,
+    pub arguments: T,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub tag: Option<u64>,
+}
+
+/// Typed arguments returned by `torrent-get`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct TorrentsArgs {
+    #[serde(default)]
+    pub torrents: Vec<Torrent>,
+    #[serde(default)]
+    pub removed: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Torrent {
@@ -274,20 +293,40 @@ pub const TORRENT_LIST_FIELDS: &[&str] = &[
     "rateUpload",
     "uploadRatio",
     "eta",
-    "peersConnected",
     "peersSendingToUs",
     "peersGettingFromUs",
-    "error",
-    "errorString",
-    "sizeWhenDone",
-    "leftUntilDone",
     "queuePosition",
-    "isFinished",
+    "sequential_download",
+    "labels",
+    "downloadDir",
+];
+
+pub const TORRENT_LIST_FIELDS_WITH_TRACKERS: &[&str] = &[
+    "id",
+    "name",
+    "status",
+    "totalSize",
+    "percentDone",
+    "rateDownload",
+    "rateUpload",
+    "uploadRatio",
+    "eta",
+    "peersSendingToUs",
+    "peersGettingFromUs",
+    "queuePosition",
     "sequential_download",
     "trackerStats",
     "labels",
     "downloadDir",
 ];
+
+pub fn torrent_list_fields(need_trackers: bool) -> &'static [&'static str] {
+    if need_trackers {
+        TORRENT_LIST_FIELDS_WITH_TRACKERS
+    } else {
+        TORRENT_LIST_FIELDS
+    }
+}
 
 pub const TORRENT_DETAIL_FIELDS: &[&str] = &[
     "id",

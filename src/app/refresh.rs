@@ -1,4 +1,9 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
+
+/// Maximum gap between syncs before forcing a full torrent-get instead of `recently-active`.
+/// Transmission's active window is 60 seconds; resyncing after 30s leaves safe headroom.
+const FULL_RESYNC_GAP: Duration = Duration::from_secs(30);
 
 fn is_auth_error(err: &str) -> bool {
     err == "HTTP 401 Unauthorized" || err.starts_with("HTTP 401") || err.starts_with("HTTP 403")
@@ -25,19 +30,91 @@ fn visible_torrent_ids(app: &App) -> Vec<i64> {
         .collect()
 }
 
-fn replace_torrent_list(app: &mut App, mut list: Vec<Torrent>) {
+fn set_default_dir_from_list(app: &mut App, list: &[Torrent]) {
+    if app.default_download_dir.is_none()
+        && let Some(dir) = list
+            .iter()
+            .find(|t| !t.download_dir.is_empty())
+            .map(|t| t.download_dir.clone())
+    {
+        app.default_download_dir = Some(dir);
+    }
+}
+
+fn apply_torrent_delta(app: &mut App, delta: TorrentsArgs) -> bool {
+    if delta.torrents.is_empty() && delta.removed.is_empty() {
+        return false;
+    }
+
     let (selected_ids, cursor_id) = {
-        let visible = app.filtered_torrents();
         let selected_ids: Vec<i64> = app
             .selected
             .iter()
-            .filter_map(|&index| visible.get(index).map(|torrent| torrent.id))
+            .filter_map(|&index| app.filtered_get(index).map(|t| t.id))
             .collect();
-        (
-            selected_ids,
-            visible.get(app.cursor).map(|torrent| torrent.id),
-        )
+        (selected_ids, app.filtered_get(app.cursor).map(|t| t.id))
     };
+
+    if !delta.removed.is_empty() {
+        let removed: HashSet<i64> = delta.removed.into_iter().collect();
+        app.torrents.retain(|t| !removed.contains(&t.id));
+    }
+
+    let mut pos_by_id: HashMap<i64, usize> = app
+        .torrents
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.id, i))
+        .collect();
+    for updated in delta.torrents {
+        if let Some(&idx) = pos_by_id.get(&updated.id) {
+            app.torrents[idx] = updated;
+        } else {
+            let idx = app.torrents.len();
+            pos_by_id.insert(updated.id, idx);
+            app.torrents.push(updated);
+        }
+    }
+
+    if app.default_download_dir.is_none()
+        && let Some(dir) = app
+            .torrents
+            .iter()
+            .find(|t| !t.download_dir.is_empty())
+            .map(|t| t.download_dir.clone())
+    {
+        app.default_download_dir = Some(dir);
+    }
+
+    let mut list = std::mem::take(&mut app.torrents);
+    app.sort_torrents(&mut list);
+    app.torrents = list;
+    app.rebuild_filter();
+
+    let visible_ids = visible_torrent_ids(app);
+    app.selected = selected_ids
+        .into_iter()
+        .filter_map(|id| visible_ids.iter().position(|&visible_id| visible_id == id))
+        .collect();
+    if let Some(id) = cursor_id
+        && let Some(index) = visible_ids.iter().position(|&visible_id| visible_id == id)
+    {
+        app.cursor = index;
+    }
+    app.clamp_cursor();
+    true
+}
+
+fn replace_torrent_list(app: &mut App, mut list: Vec<Torrent>) {
+    let (selected_ids, cursor_id) = {
+        let selected_ids: Vec<i64> = app
+            .selected
+            .iter()
+            .filter_map(|&index| app.filtered_get(index).map(|t| t.id))
+            .collect();
+        (selected_ids, app.filtered_get(app.cursor).map(|t| t.id))
+    };
+    set_default_dir_from_list(app, &list);
     app.sort_torrents(&mut list);
     app.torrents = list;
     app.rebuild_filter();
@@ -81,9 +158,19 @@ pub trait AppRefresh {
 
 impl AppRefresh for App {
     fn refresh_torrents(&mut self) {
-        match self.client.get_torrents(TORRENT_LIST_FIELDS) {
+        let need_trackers = self
+            .filter_input
+            .trim()
+            .to_lowercase()
+            .starts_with("tracker:")
+            || self.has_tracker_event_rule();
+        let fields = torrent_list_fields(need_trackers);
+        match self.client.get_torrents(fields) {
             Ok(list) => {
                 replace_torrent_list(self, list);
+                self.have_full_snapshot = true;
+                self.last_sync_at = Some(Instant::now());
+                self.dirty = true;
                 self.last_error = None;
                 self.error_since = None;
                 persist_pending_credentials(self);
@@ -93,6 +180,7 @@ impl AppRefresh for App {
                     self.pending_credentials_save = None;
                 }
                 self.set_error(e);
+                self.dirty = true;
             }
         }
     }
@@ -134,15 +222,45 @@ impl AppRefresh for App {
         let tx = self.refresh_tx.clone();
         let view = self.view;
         let detail_id = self.detail_torrent.as_ref().map(|t| t.id);
-        let need_dir = self.default_download_dir.is_none();
         let free_tick = self.free_space_tick;
         let default_dir = self.default_download_dir.clone();
+        let need_dir = default_dir.is_none();
+        let need_full = !self.have_full_snapshot
+            || self
+                .last_sync_at
+                .is_none_or(|t| t.elapsed() >= FULL_RESYNC_GAP);
+        let need_trackers = self
+            .filter_input
+            .trim()
+            .to_lowercase()
+            .starts_with("tracker:")
+            || self.has_tracker_event_rule();
+        let list_fields = torrent_list_fields(need_trackers);
 
         std::thread::spawn(move || {
+            let mut discovered_dir: Option<String> = None;
             match view {
                 View::TorrentList => {
-                    let r = client.get_torrents(TORRENT_LIST_FIELDS);
-                    let _ = tx.send(RefreshMsg::Torrents(r));
+                    if need_full {
+                        let r = client.get_torrents(list_fields);
+                        if need_dir && let Ok(ref list) = r {
+                            discovered_dir = list
+                                .iter()
+                                .find(|t| !t.download_dir.is_empty())
+                                .map(|t| t.download_dir.clone());
+                        }
+                        let _ = tx.send(RefreshMsg::Torrents(r));
+                    } else {
+                        let r = client.get_torrents_delta(list_fields);
+                        if need_dir && let Ok(ref delta) = r {
+                            discovered_dir = delta
+                                .torrents
+                                .iter()
+                                .find(|t| !t.download_dir.is_empty())
+                                .map(|t| t.download_dir.clone());
+                        }
+                        let _ = tx.send(RefreshMsg::TorrentsDelta(r));
+                    }
                 }
                 View::Files | View::Details => {
                     if let Some(id) = detail_id {
@@ -152,22 +270,18 @@ impl AppRefresh for App {
                 }
                 #[cfg(feature = "rsync")]
                 View::Rsync => {
-                    let r = client.get_torrents(TORRENT_LIST_FIELDS);
-                    let _ = tx.send(RefreshMsg::Torrents(r));
+                    if need_full {
+                        let r = client.get_torrents(list_fields);
+                        let _ = tx.send(RefreshMsg::Torrents(r));
+                    } else {
+                        let r = client.get_torrents_delta(list_fields);
+                        let _ = tx.send(RefreshMsg::TorrentsDelta(r));
+                    }
                 }
             }
 
             let stats = client.session_stats().ok();
-            let new_dir = if need_dir {
-                client
-                    .get_torrents(&["id", "downloadDir"])
-                    .ok()
-                    .and_then(|v| v.into_iter().find(|t| !t.download_dir.is_empty()))
-                    .map(|t| t.download_dir)
-            } else {
-                None
-            };
-            let dir = new_dir.as_deref().or(default_dir.as_deref());
+            let dir = discovered_dir.as_deref().or(default_dir.as_deref());
             let free = if free_tick % 5 == 1 {
                 dir.and_then(|d| client.free_space(d).ok())
             } else {
@@ -176,7 +290,7 @@ impl AppRefresh for App {
             let _ = tx.send(RefreshMsg::Stats {
                 stats,
                 free,
-                default_dir: new_dir,
+                default_dir: discovered_dir,
             });
         });
     }
@@ -188,6 +302,9 @@ impl AppRefresh for App {
                 RefreshMsg::Torrents(result) => match result {
                     Ok(list) => {
                         replace_torrent_list(self, list);
+                        self.have_full_snapshot = true;
+                        self.last_sync_at = Some(Instant::now());
+                        self.dirty = true;
                         self.last_error = None;
                         self.error_since = None;
                         persist_pending_credentials(self);
@@ -198,30 +315,61 @@ impl AppRefresh for App {
                                 self.set_error(format!("failed to save config: {e}"));
                             }
                         }
-                        let torrents = self.torrents.clone();
-                        self.process_event_snapshot(&torrents);
+                        if self.has_event_rules() {
+                            let torrents = self.torrents.clone();
+                            self.process_event_snapshot(&torrents);
+                        }
                     }
                     Err(e) => {
                         if is_auth_error(&e) {
                             self.pending_credentials_save = None;
                         }
                         self.set_error(e);
+                        self.dirty = true;
+                    }
+                },
+                RefreshMsg::TorrentsDelta(result) => match result {
+                    Ok(delta) => {
+                        let changed = apply_torrent_delta(self, delta);
+                        self.last_sync_at = Some(Instant::now());
+                        if self.last_error.take().is_some() {
+                            self.error_since = None;
+                            self.dirty = true;
+                        }
+                        if changed {
+                            self.dirty = true;
+                            if self.has_event_rules() {
+                                let torrents = self.torrents.clone();
+                                self.process_event_snapshot(&torrents);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.have_full_snapshot = false;
+                        if is_auth_error(&e) {
+                            self.pending_credentials_save = None;
+                        }
+                        self.set_error(e);
+                        self.dirty = true;
                     }
                 },
                 RefreshMsg::Detail(result) => match *result {
                     Ok(Some(t)) => {
                         self.detail_torrent = Some(t);
                         self.clamp_file_cursor();
+                        self.dirty = true;
                     }
                     Ok(None) => {
                         self.detail_torrent = None;
                         self.view = View::TorrentList;
+                        self.dirty = true;
                     }
                     Err(e) => {
                         if is_auth_error(&e) {
                             self.pending_credentials_save = None;
                         }
                         self.set_error(e);
+                        self.dirty = true;
                     }
                 },
                 RefreshMsg::EventSnapshot(result) => {
@@ -255,12 +403,34 @@ impl AppRefresh for App {
                     default_dir,
                 } => {
                     if let Some(s) = stats {
+                        if self.have_full_snapshot && s.torrent_count != self.torrents.len() as i64
+                        {
+                            self.have_full_snapshot = false;
+                        }
+                        let changed = self.stats.as_ref().is_none_or(|prev| {
+                            prev.torrent_count != s.torrent_count
+                                || prev.download_speed != s.download_speed
+                                || prev.upload_speed != s.upload_speed
+                        });
+                        if changed {
+                            self.dirty = true;
+                        }
                         self.stats = Some(s);
                     }
                     if let Some(dir) = default_dir {
+                        if self.default_download_dir.as_deref() != Some(dir.as_str()) {
+                            self.dirty = true;
+                        }
                         self.default_download_dir = Some(dir);
                     }
                     if let Some(f) = free {
+                        if self
+                            .free
+                            .as_ref()
+                            .is_none_or(|prev| prev.size_bytes != f.size_bytes)
+                        {
+                            self.dirty = true;
+                        }
                         self.free = Some(f);
                     }
                     self.refresh_in_flight = false;

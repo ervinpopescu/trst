@@ -40,6 +40,8 @@ pub enum RefreshMsg {
     },
     /// Periodic torrent list update from Transmission daemon.
     Torrents(Result<Vec<Torrent>, String>),
+    /// Incremental `recently-active` torrent list update from Transmission daemon.
+    TorrentsDelta(Result<TorrentsArgs, String>),
     /// Periodic detail update for the active detail torrent.
     Detail(Box<Result<Option<Torrent>, String>>),
     /// Session stats, free disk space, and default download directory update.
@@ -247,6 +249,12 @@ pub struct App {
     refresh_rx: mpsc::Receiver<RefreshMsg>,
     /// Guard preventing concurrent periodic refresh threads.
     refresh_in_flight: bool,
+    /// True after a complete torrent list has been loaded; reset on gap or count mismatch.
+    have_full_snapshot: bool,
+    /// Timestamp of the last successful full or delta sync.
+    last_sync_at: Option<Instant>,
+    /// Whether the UI needs to be redrawn on the next loop iteration.
+    pub dirty: bool,
     /// Guard preventing concurrent event snapshot poll threads.
     pub event_snapshot_in_flight: bool,
     /// Tracker observing torrent lifecycle transitions (added, started, finished).
@@ -315,6 +323,9 @@ impl App {
             refresh_tx,
             refresh_rx,
             refresh_in_flight: false,
+            have_full_snapshot: false,
+            last_sync_at: None,
+            dirty: true,
             pending_url_save: None,
             pending_credentials_save: None,
             location_dir_cache: None,
@@ -360,18 +371,27 @@ impl App {
 
         loop {
             self.drain_results();
-            terminal.draw(|f| ui::draw(f, &self))?;
+            if self.dirty {
+                terminal.draw(|f| ui::draw(f, &self))?;
+                self.dirty = false;
+            }
 
             if !self.running {
                 break;
             }
 
             let timeout = tick_rate.saturating_sub(last_tick.elapsed());
-            if event::poll(timeout)?
-                && let Event::Key(key) = event::read()?
-                && key.kind == event::KeyEventKind::Press
-            {
-                self.handle_key(key);
+            if event::poll(timeout)? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == event::KeyEventKind::Press => {
+                        self.handle_key(key);
+                        self.dirty = true;
+                    }
+                    Event::Resize(_, _) => {
+                        self.dirty = true;
+                    }
+                    _ => {}
+                }
             }
 
             if last_tick.elapsed() >= tick_rate {
@@ -417,6 +437,23 @@ fn is_safe_relative_path(name: &str) -> bool {
 mod tests;
 
 impl App {
+    /// Returns true if any automation event rule is configured.
+    pub fn has_event_rules(&self) -> bool {
+        !self.events.on_torrent_added.is_empty()
+            || !self.events.on_download_started.is_empty()
+            || !self.events.on_download_finished.is_empty()
+    }
+
+    /// Returns true if any automation event rule filters by tracker.
+    pub fn has_tracker_event_rule(&self) -> bool {
+        self.events
+            .on_torrent_added
+            .iter()
+            .chain(self.events.on_download_started.iter())
+            .chain(self.events.on_download_finished.iter())
+            .any(|r| r.require_tracker.is_some())
+    }
+
     /// Evaluates a new torrent snapshot against compiled event rules and enqueues matching actions.
     pub fn process_event_snapshot(&mut self, torrents: &[Torrent]) {
         for (torrent, kind) in self.lifecycle_tracker.observe(torrents) {

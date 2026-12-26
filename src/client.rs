@@ -106,6 +106,9 @@ where
     }
 }
 
+/// Upper bound for RPC JSON responses (128 MB) so 50k+ torrent lists do not fail ureq's 10 MB default.
+const MAX_RPC_RESPONSE_BYTES: u64 = 128 * 1024 * 1024;
+
 /// HTTP client wrapper for Transmission JSON-RPC protocol over HTTP/HTTPS.
 pub struct TransmissionClient {
     agent: ureq::Agent,
@@ -157,6 +160,30 @@ impl TransmissionClient {
     }
 
     fn rpc(&self, method: &str, args: Option<Value>) -> Result<RpcResponse, String> {
+        let env: RpcResponse = self.rpc_raw(method, args)?;
+        if env.result != "success" {
+            return Err(format!("RPC error: {}", env.result));
+        }
+        Ok(env)
+    }
+
+    fn rpc_typed<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        method: &str,
+        args: Option<Value>,
+    ) -> Result<T, String> {
+        let env: RpcEnvelope<T> = self.rpc_raw(method, args)?;
+        if env.result != "success" {
+            return Err(format!("RPC error: {}", env.result));
+        }
+        Ok(env.arguments)
+    }
+
+    fn rpc_raw<R: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        args: Option<Value>,
+    ) -> Result<R, String> {
         let body = RpcRequest {
             method,
             arguments: args,
@@ -198,15 +225,16 @@ impl TransmissionClient {
                         return Err(format!("HTTP {}", resp.status()));
                     }
 
-                    let rpc: RpcResponse = resp
+                    let bytes = resp
                         .body_mut()
-                        .read_json()
+                        .with_config()
+                        .limit(MAX_RPC_RESPONSE_BYTES)
+                        .read_to_vec()
                         .map_err(|e: ureq::Error| e.to_string())?;
 
-                    if rpc.result != "success" {
-                        return Err(format!("RPC error: {}", rpc.result));
-                    }
-                    return Ok(rpc);
+                    let parsed: R = serde_json::from_slice(&bytes)
+                        .map_err(|e: serde_json::Error| e.to_string())?;
+                    return Ok(parsed);
                 }
                 Err(e) => return Err(e.to_string()),
             }
@@ -215,24 +243,24 @@ impl TransmissionClient {
         Err("session ID negotiation failed".into())
     }
 
-    /// Fetches all torrents with the requested JSON-RPC fields.
+    /// Fetches all torrents with the requested JSON-RPC fields in a single parse pass.
     pub fn get_torrents(&self, fields: &[&str]) -> Result<Vec<Torrent>, String> {
         let args = json!({ "fields": fields });
-        let mut resp = self.rpc("torrent-get", Some(args))?;
-        let val = resp.arguments["torrents"].take();
-        let torrents: Vec<Torrent> =
-            serde_json::from_value(val).map_err(|e: serde_json::Error| e.to_string())?;
-        Ok(torrents)
+        let parsed: TorrentsArgs = self.rpc_typed("torrent-get", Some(args))?;
+        Ok(parsed.torrents)
+    }
+
+    /// Fetches only recently-active torrents and removed IDs since Transmission's active window.
+    pub fn get_torrents_delta(&self, fields: &[&str]) -> Result<TorrentsArgs, String> {
+        let args = json!({ "ids": "recently-active", "fields": fields });
+        self.rpc_typed("torrent-get", Some(args))
     }
 
     /// Fetches a single torrent by ID with the requested JSON-RPC fields.
     pub fn get_torrent(&self, id: i64, fields: &[&str]) -> Result<Option<Torrent>, String> {
         let args = json!({ "ids": [id], "fields": fields });
-        let mut resp = self.rpc("torrent-get", Some(args))?;
-        let val = resp.arguments["torrents"].take();
-        let torrents: Vec<Torrent> =
-            serde_json::from_value(val).map_err(|e: serde_json::Error| e.to_string())?;
-        Ok(torrents.into_iter().next())
+        let parsed: TorrentsArgs = self.rpc_typed("torrent-get", Some(args))?;
+        Ok(parsed.torrents.into_iter().next())
     }
 
     fn torrent_action(&self, method: &str, ids: &[i64]) -> Result<(), String> {

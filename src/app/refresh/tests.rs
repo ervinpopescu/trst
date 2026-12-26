@@ -605,9 +605,10 @@ fn wait_for_background_refresh(app: &mut App) {
 #[test]
 fn background_torrent_refresh_discovers_directory_stats_and_free_space() {
     let server = ScriptedServer::start(vec![
-        success(serde_json::json!({"torrents": [{"id": 4, "name": "Linux"}]})),
+        success(serde_json::json!({
+            "torrents": [{"id": 4, "name": "Linux", "downloadDir": "/downloads"}]
+        })),
         success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 25})),
-        success(serde_json::json!({"torrents": [{"id": 4, "downloadDir": "/downloads"}]})),
         success(serde_json::json!({"path": "/downloads", "size-bytes": 4096})),
     ]);
     let mut app = app_for_server(&server);
@@ -619,16 +620,16 @@ fn background_torrent_refresh_discovers_directory_stats_and_free_space() {
     assert_eq!(app.stats.as_ref().unwrap().torrent_count, 1);
     assert_eq!(app.default_download_dir.as_deref(), Some("/downloads"));
     assert_eq!(app.free.as_ref().unwrap().size_bytes, 4096);
-    let requests = (0..4).map(|_| server.request()).collect::<Vec<_>>();
+    let requests = (0..3).map(|_| server.request()).collect::<Vec<_>>();
     assert_eq!(
         requests
             .iter()
             .map(|request| request.method())
             .collect::<Vec<_>>(),
-        ["torrent-get", "session-stats", "torrent-get", "free-space"]
+        ["torrent-get", "session-stats", "free-space"]
     );
     assert_eq!(
-        requests[3].arguments(),
+        requests[2].arguments(),
         &serde_json::json!({"path": "/downloads"})
     );
 }
@@ -748,4 +749,133 @@ fn test_drain_results_action_complete_ok_and_err() {
         .unwrap();
 
     app.drain_results();
+}
+
+#[test]
+fn background_refresh_uses_recently_active_delta_after_full_snapshot() {
+    let server = ScriptedServer::start(vec![
+        // 1st tick: full snapshot
+        success(serde_json::json!({
+            "torrents": [
+                {"id": 1, "name": "alpha", "downloadDir": "/dl"},
+                {"id": 2, "name": "beta", "downloadDir": "/dl"}
+            ]
+        })),
+        success(serde_json::json!({"torrentCount": 2, "downloadSpeed": 0})),
+        success(serde_json::json!({"path": "/dl", "size-bytes": 1000})),
+        // 2nd tick: delta update (remove id 1, update id 2, add id 3)
+        success(serde_json::json!({
+            "torrents": [
+                {"id": 2, "name": "beta-updated", "downloadDir": "/dl"},
+                {"id": 3, "name": "gamma", "downloadDir": "/dl"}
+            ],
+            "removed": [1]
+        })),
+        success(serde_json::json!({"torrentCount": 2, "downloadSpeed": 10})),
+    ]);
+    let mut app = app_for_server(&server);
+
+    // Full snapshot
+    app.trigger_refresh();
+    wait_for_background_refresh(&mut app);
+    app.cursor = 1; // points to id 2 ("beta")
+    app.dirty = false;
+
+    // Second tick sends recently-active
+    app.trigger_refresh();
+    wait_for_background_refresh(&mut app);
+
+    assert!(app.dirty);
+    assert_eq!(app.torrents.len(), 2);
+    assert_eq!(app.torrents[0].id, 2);
+    assert_eq!(app.torrents[0].name, "beta-updated");
+    assert_eq!(app.torrents[1].id, 3);
+    assert_eq!(app.cursor, 0, "cursor must follow torrent id 2");
+
+    let _full_req = server.request();
+    let _stats1 = server.request();
+    let _free1 = server.request();
+    let delta_req = server.request();
+    assert_eq!(delta_req.method(), "torrent-get");
+    assert_eq!(delta_req.arguments()["ids"], "recently-active");
+}
+
+#[test]
+fn empty_delta_and_unchanged_stats_keep_dirty_false() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    app.torrents = vec![Torrent {
+        id: 1,
+        name: "alpha".into(),
+        ..Default::default()
+    }];
+    app.rebuild_filter();
+    app.have_full_snapshot = true;
+    app.stats = Some(SessionStats {
+        torrent_count: 1,
+        download_speed: 0,
+        upload_speed: 0,
+        ..Default::default()
+    });
+    app.dirty = false;
+
+    app.refresh_tx
+        .send(RefreshMsg::TorrentsDelta(Ok(TorrentsArgs::default())))
+        .unwrap();
+    app.refresh_tx
+        .send(RefreshMsg::Stats {
+            stats: Some(SessionStats {
+                torrent_count: 1,
+                download_speed: 0,
+                upload_speed: 0,
+                ..Default::default()
+            }),
+            free: None,
+            default_dir: None,
+        })
+        .unwrap();
+    app.drain_results();
+    assert!(!app.dirty, "idle tick must not trigger redraw");
+}
+
+#[test]
+fn stats_count_mismatch_and_delta_error_force_full_resync() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    app.torrents = vec![Torrent {
+        id: 1,
+        ..Default::default()
+    }];
+    app.have_full_snapshot = true;
+
+    app.refresh_tx
+        .send(RefreshMsg::Stats {
+            stats: Some(SessionStats {
+                torrent_count: 9,
+                ..Default::default()
+            }),
+            free: None,
+            default_dir: None,
+        })
+        .unwrap();
+    app.drain_results();
+    assert!(!app.have_full_snapshot);
+
+    app.have_full_snapshot = true;
+    app.refresh_tx
+        .send(RefreshMsg::TorrentsDelta(Err("connection reset".into())))
+        .unwrap();
+    app.drain_results();
+    assert!(!app.have_full_snapshot);
+    assert_eq!(app.last_error.as_deref(), Some("connection reset"));
+}
+
+#[test]
+fn torrent_list_fields_toggle_tracker_stats() {
+    assert!(!torrent_list_fields(false).contains(&"trackerStats"));
+    assert!(torrent_list_fields(true).contains(&"trackerStats"));
 }
