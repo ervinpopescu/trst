@@ -710,3 +710,22 @@ fn session_stats_and_free_space_deserialize_daemon_values() {
     assert_eq!(free_request.method(), "free-space");
     assert_eq!(free_request.arguments(), &json!({"path": "/downloads"}));
 }
+
+#[test]
+fn typed_rpc_reports_non_success_and_keeps_epoch_on_same_session_id() {
+    let server = ScriptedServer::start(vec![
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-same"),
+        Response::json(json!({"result": "permission denied", "arguments": {}})),
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-same"),
+        Response::json(json!({"result": "success", "arguments": {"torrents": []}})),
+    ]);
+    let client = client(&server);
+
+    let err = client.get_torrents(TORRENT_LIST_FIELDS).unwrap_err();
+    assert_eq!(err, "RPC error: permission denied");
+    assert_eq!(client.session_epoch(), 0);
+
+    let list = client.get_torrents(TORRENT_LIST_FIELDS).unwrap();
+    assert!(list.is_empty());
+    assert_eq!(client.session_epoch(), 0);
+}

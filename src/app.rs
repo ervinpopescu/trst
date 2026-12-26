@@ -372,6 +372,33 @@ impl App {
         self.daemon_host().is_some_and(|(_, is_local)| is_local)
     }
 
+    /// Handles a single crossterm event and marks the UI dirty when redraw is needed.
+    pub(crate) fn handle_event(&mut self, ev: Event) {
+        match ev {
+            Event::Key(key) if key.kind == event::KeyEventKind::Press => {
+                self.handle_key(key);
+                self.dirty = true;
+            }
+            Event::Resize(_, _) => {
+                self.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Redraws the terminal only when `self.dirty` is set, clearing the flag afterward.
+    pub(crate) fn draw_if_dirty<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+    ) -> Result<bool, B::Error> {
+        if !self.dirty {
+            return Ok(false);
+        }
+        terminal.draw(|f| ui::draw(f, self))?;
+        self.dirty = false;
+        Ok(true)
+    }
+
     pub fn run(mut self, mut terminal: DefaultTerminal) -> std::io::Result<()> {
         self.trigger_refresh();
 
@@ -380,10 +407,7 @@ impl App {
 
         loop {
             self.drain_results();
-            if self.dirty {
-                terminal.draw(|f| ui::draw(f, &self))?;
-                self.dirty = false;
-            }
+            self.draw_if_dirty(&mut terminal)?;
 
             if !self.running {
                 break;
@@ -391,16 +415,7 @@ impl App {
 
             let timeout = tick_rate.saturating_sub(last_tick.elapsed());
             if event::poll(timeout)? {
-                match event::read()? {
-                    Event::Key(key) if key.kind == event::KeyEventKind::Press => {
-                        self.handle_key(key);
-                        self.dirty = true;
-                    }
-                    Event::Resize(_, _) => {
-                        self.dirty = true;
-                    }
-                    _ => {}
-                }
+                self.handle_event(event::read()?);
             }
 
             if last_tick.elapsed() >= tick_rate {

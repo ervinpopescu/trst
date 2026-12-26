@@ -995,6 +995,18 @@ fn delta_refresh_discovers_dir_and_handles_auth_error_and_event_rules() {
     app.drain_results();
     assert!(!app.have_full_snapshot);
     assert!(app.pending_credentials_save.is_none());
+
+    // Full snapshot with event rules enabled dispatches event snapshot processing.
+    app.refresh_tx
+        .send(RefreshMsg::Torrents(Ok(vec![Torrent {
+            id: 11,
+            name: "full-item".into(),
+            ..Default::default()
+        }])))
+        .unwrap();
+    app.drain_results();
+    assert!(app.have_full_snapshot);
+    assert_eq!(app.torrents[0].id, 11);
 }
 
 #[cfg(feature = "rsync")]

@@ -175,4 +175,12 @@ fn test_draw_scrolls_viewport_to_keep_cursor_visible() {
     assert!(screen.contains("torrent-000"), "row 0 must be visible");
     assert!(!screen.contains("torrent-050"));
     assert_eq!(app.list_scroll.get(), 0);
+
+    // Shrinking the list below an existing scroll offset clamps to max_scroll.
+    app.torrents.truncate(10);
+    app.rebuild_filter();
+    app.cursor = 9;
+    app.list_scroll.set(50);
+    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
+    assert_eq!(app.list_scroll.get(), 3);
 }
