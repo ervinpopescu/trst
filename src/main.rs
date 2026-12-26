@@ -1,17 +1,4 @@
-mod app;
-#[cfg(test)]
-mod bench_scale;
-mod client;
-mod config;
-mod credentials;
-pub mod events;
-mod protocol;
-#[cfg(feature = "rsync")]
-mod rsync;
-#[cfg(test)]
-mod test_support;
-mod ui;
-mod util;
+use trst::{app, client, config, credentials};
 
 struct Args {
     url: String,

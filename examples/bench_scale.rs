@@ -1,9 +1,7 @@
 //! Loopback mock Transmission RPC server and scale benchmark.
 //!
 //! Run in release mode:
-//!   cargo test --release -- --ignored --nocapture bench_scale_100
-//!   cargo test --release -- --ignored --nocapture bench_scale_5000
-//!   cargo test --release -- --ignored --nocapture bench_scale_50000
+//!   cargo run --release --example bench_scale -- [100|5000|50000] [delay_ms]
 //!
 //! Never connects to a real Transmission daemon.
 
@@ -18,11 +16,11 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 
-use crate::app::{App, AppFilter, AppRefresh, SortColumn};
-use crate::client::TransmissionClient;
-use crate::config::Config;
-use crate::protocol::{TORRENT_LIST_FIELDS, Torrent};
-use crate::ui;
+use trst::app::{App, AppFilter, AppRefresh, SortColumn};
+use trst::client::TransmissionClient;
+use trst::config::Config;
+use trst::protocol::{RpcEnvelope, TORRENT_LIST_FIELDS, Torrent, TorrentsArgs};
+use trst::ui;
 
 struct MockState {
     count: usize,
@@ -334,7 +332,7 @@ fn run_bench(count: usize, delay_ms: u64) {
     let mut parsed_torrents: Vec<Torrent> = Vec::new();
     for _ in 0..3 {
         let t0 = Instant::now();
-        let env: crate::protocol::RpcEnvelope<crate::protocol::TorrentsArgs> =
+        let env: RpcEnvelope<TorrentsArgs> =
             serde_json::from_str(&full_json).expect("parse rpc envelope");
         parse_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         parsed_torrents = env.arguments.torrents;
@@ -357,7 +355,7 @@ fn run_bench(count: usize, delay_ms: u64) {
     let delta_bytes = state.resp_bytes.load(Ordering::Relaxed) - delta_bytes_before;
     let delta_count = delta_res.as_ref().map(|d| d.torrents.len()).unwrap_or(0);
 
-    let mut app = App::new(client, Config::default());
+    let mut app = App::try_new(client, Config::default()).expect("default config");
     app.torrents = parsed_torrents;
     app.rebuild_filter();
 
@@ -424,20 +422,15 @@ fn run_bench(count: usize, delay_ms: u64) {
     let _ = handle.join();
 }
 
-#[test]
-#[ignore = "scale benchmark; run explicitly in release mode"]
-fn bench_scale_100() {
-    run_bench(100, 0);
-}
-
-#[test]
-#[ignore = "scale benchmark; run explicitly in release mode"]
-fn bench_scale_5000() {
-    run_bench(5000, 0);
-}
-
-#[test]
-#[ignore = "scale benchmark; run explicitly in release mode"]
-fn bench_scale_50000() {
-    run_bench(50_000, 0);
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let count: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let delay_ms: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+    if count > 0 {
+        run_bench(count, delay_ms);
+    } else {
+        for &c in &[100, 5000, 50_000] {
+            run_bench(c, delay_ms);
+        }
+    }
 }

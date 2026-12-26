@@ -381,6 +381,7 @@ fn test_handle_torrent_list_key_remove_opens_modal() {
     );
     app.torrents = vec![Torrent {
         id: 1,
+        hash_string: "1111111111111111111111111111111111111111".into(),
         ..Default::default()
     }];
     app.rebuild_filter();
@@ -390,7 +391,7 @@ fn test_handle_torrent_list_key_remove_opens_modal() {
         Some(Modal::Confirm {
             kind: Confirm::Remove,
             ref targets,
-        }) if targets == &[TorrentRef::Id(1)]
+        }) if targets == &[TorrentRef::Hash("1111111111111111111111111111111111111111".into())]
     ));
 }
 
@@ -403,6 +404,7 @@ fn test_handle_torrent_list_key_delete_opens_modal() {
     );
     app.torrents = vec![Torrent {
         id: 1,
+        hash_string: "1111111111111111111111111111111111111111".into(),
         ..Default::default()
     }];
     app.rebuild_filter();
@@ -412,7 +414,7 @@ fn test_handle_torrent_list_key_delete_opens_modal() {
         Some(Modal::Confirm {
             kind: Confirm::DeleteFiles,
             ref targets,
-        }) if targets == &[TorrentRef::Id(1)]
+        }) if targets == &[TorrentRef::Hash("1111111111111111111111111111111111111111".into())]
     ));
 }
 
@@ -1778,6 +1780,8 @@ fn file_reannounce_errors_are_visible_to_the_user() {
 
 #[test]
 fn confirm_remove_keeps_target_id_when_refresh_removes_or_reorders_torrent() {
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let server = ScriptedServer::start(vec![success(serde_json::json!({}))]);
     let mut app = app_for_server(&server);
     set_torrents(
@@ -1785,11 +1789,13 @@ fn confirm_remove_keeps_target_id_when_refresh_removes_or_reorders_torrent() {
         vec![
             Torrent {
                 id: 10,
+                hash_string: hash_a.into(),
                 name: "alpha".into(),
                 ..Default::default()
             },
             Torrent {
                 id: 20,
+                hash_string: hash_b.into(),
                 name: "beta".into(),
                 ..Default::default()
             },
@@ -1805,6 +1811,7 @@ fn confirm_remove_keeps_target_id_when_refresh_removes_or_reorders_torrent() {
         &mut app,
         vec![Torrent {
             id: 20,
+            hash_string: hash_b.into(),
             name: "beta".into(),
             ..Default::default()
         }],
@@ -1813,7 +1820,7 @@ fn confirm_remove_keeps_target_id_when_refresh_removes_or_reorders_torrent() {
     app.handle_torrent_list_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
     let req = server.request();
     assert_eq!(req.method(), "torrent-remove");
-    assert_eq!(req.arguments()["ids"], serde_json::json!([10]));
+    assert_eq!(req.arguments()["ids"], serde_json::json!([hash_a]));
     assert_eq!(
         req.arguments()["delete-local-data"],
         serde_json::json!(false)
@@ -1822,6 +1829,8 @@ fn confirm_remove_keeps_target_id_when_refresh_removes_or_reorders_torrent() {
 
 #[test]
 fn confirm_delete_files_keeps_target_id_when_refresh_reorders_list() {
+    let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let server = ScriptedServer::start(vec![success(serde_json::json!({}))]);
     let mut app = app_for_server(&server);
     set_torrents(
@@ -1829,11 +1838,13 @@ fn confirm_delete_files_keeps_target_id_when_refresh_reorders_list() {
         vec![
             Torrent {
                 id: 10,
+                hash_string: hash_a.into(),
                 name: "alpha".into(),
                 ..Default::default()
             },
             Torrent {
                 id: 20,
+                hash_string: hash_b.into(),
                 name: "beta".into(),
                 ..Default::default()
             },
@@ -1849,11 +1860,13 @@ fn confirm_delete_files_keeps_target_id_when_refresh_reorders_list() {
         vec![
             Torrent {
                 id: 20,
+                hash_string: hash_b.into(),
                 name: "beta".into(),
                 ..Default::default()
             },
             Torrent {
                 id: 10,
+                hash_string: hash_a.into(),
                 name: "alpha".into(),
                 ..Default::default()
             },
@@ -1863,10 +1876,41 @@ fn confirm_delete_files_keeps_target_id_when_refresh_reorders_list() {
     app.handle_torrent_list_key(make_key(KeyCode::Char('y'), KeyModifiers::NONE));
     let req = server.request();
     assert_eq!(req.method(), "torrent-remove");
-    assert_eq!(req.arguments()["ids"], serde_json::json!([10]));
+    assert_eq!(req.arguments()["ids"], serde_json::json!([hash_a]));
     assert_eq!(
         req.arguments()["delete-local-data"],
         serde_json::json!(true)
+    );
+}
+
+#[test]
+fn remove_and_delete_refuse_torrent_with_missing_hash_string() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    set_torrents(
+        &mut app,
+        vec![Torrent {
+            id: 42,
+            name: "no-hash".into(),
+            ..Default::default()
+        }],
+    );
+
+    app.handle_torrent_list_key(make_key(KeyCode::Char('d'), KeyModifiers::NONE));
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.last_error.as_deref(),
+        Some("cannot remove torrent: missing hashString")
+    );
+
+    app.last_error = None;
+    app.handle_torrent_list_key(make_key(KeyCode::Char('D'), KeyModifiers::SHIFT));
+    assert!(app.modal.is_none());
+    assert_eq!(
+        app.last_error.as_deref(),
+        Some("cannot remove torrent: missing hashString")
     );
 }
 

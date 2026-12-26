@@ -879,3 +879,77 @@ fn torrent_list_fields_toggle_tracker_stats() {
     assert!(!torrent_list_fields(false).contains(&"trackerStats"));
     assert!(torrent_list_fields(true).contains(&"trackerStats"));
 }
+
+#[test]
+fn trigger_refresh_forces_full_resync_after_gap_exceeds_threshold() {
+    let server = ScriptedServer::start(vec![
+        success(serde_json::json!({"torrents": [{"id": 1, "name": "a", "downloadDir": "/dl"}]})),
+        success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+        success(serde_json::json!({"path": "/dl", "size-bytes": 100})),
+    ]);
+    let mut app = app_for_server(&server);
+    app.have_full_snapshot = true;
+    app.last_session_epoch = app.client.session_epoch();
+    app.last_sync_at = Some(Instant::now() - Duration::from_secs(31));
+
+    app.trigger_refresh();
+    wait_for_background_refresh(&mut app);
+
+    let req = server.request();
+    assert_eq!(req.method(), "torrent-get");
+    assert!(
+        req.arguments().get("ids").is_none(),
+        "stale sync must request full torrent-get, not recently-active"
+    );
+    assert!(app.have_full_snapshot);
+}
+
+#[test]
+fn event_rule_helpers_detect_rules_and_tracker_filters() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    assert!(!app.has_event_rules());
+    assert!(!app.has_tracker_event_rule());
+
+    app.events
+        .on_torrent_added
+        .push(crate::events::CompiledRule {
+            require_labels: None,
+            require_tracker: Some("tracker.example".into()),
+            name_pattern: None,
+            actions: Vec::new(),
+        });
+    assert!(app.has_event_rules());
+    assert!(app.has_tracker_event_rule());
+}
+
+#[test]
+fn successful_delta_clears_previous_error_and_discovers_download_dir() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    app.have_full_snapshot = true;
+    app.last_session_epoch = app.client.session_epoch();
+    app.last_error = Some("transient failure".into());
+    app.dirty = false;
+
+    app.refresh_tx
+        .send(RefreshMsg::TorrentsDelta(Ok(TorrentsArgs {
+            torrents: vec![Torrent {
+                id: 7,
+                name: "added".into(),
+                download_dir: "/new-dl".into(),
+                ..Default::default()
+            }],
+            removed: Vec::new(),
+        })))
+        .unwrap();
+    app.drain_results();
+
+    assert!(app.last_error.is_none());
+    assert_eq!(app.default_download_dir.as_deref(), Some("/new-dl"));
+    assert!(app.dirty);
+}

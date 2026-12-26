@@ -227,21 +227,17 @@ impl AppHandlers for App {
                 }
                 self.selected.clear();
             }
-        } else if b.remove.matches(code, mods) {
+        } else if b.remove.matches(code, mods) || b.delete.matches(code, mods) {
+            let kind = if b.delete.matches(code, mods) {
+                Confirm::DeleteFiles
+            } else {
+                Confirm::Remove
+            };
             let targets = self.target_refs();
-            if !targets.is_empty() {
-                self.modal = Some(Modal::Confirm {
-                    kind: Confirm::Remove,
-                    targets,
-                });
-            }
-        } else if b.delete.matches(code, mods) {
-            let targets = self.target_refs();
-            if !targets.is_empty() {
-                self.modal = Some(Modal::Confirm {
-                    kind: Confirm::DeleteFiles,
-                    targets,
-                });
+            if targets.iter().any(|r| matches!(r, TorrentRef::Id(_))) {
+                self.set_error("cannot remove torrent: missing hashString");
+            } else if !targets.is_empty() {
+                self.modal = Some(Modal::Confirm { kind, targets });
             }
         } else if b.add.matches(code, mods) {
             self.modal = Some(Modal::AddUrl(String::new()));

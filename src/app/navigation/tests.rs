@@ -271,3 +271,35 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn target_refs_prefers_hash_and_supports_multi_selection() {
+    let mut app = App::new(
+        TransmissionClient::new("http://dummy", None, None),
+        Config::default(),
+    );
+    app.torrents = vec![
+        Torrent {
+            id: 1,
+            hash_string: "aaaa".into(),
+            ..Default::default()
+        },
+        Torrent {
+            id: 2,
+            ..Default::default()
+        },
+    ];
+    app.rebuild_filter();
+
+    // Cursor on row 0 returns hash.
+    app.cursor = 0;
+    assert_eq!(app.target_refs(), vec![TorrentRef::Hash("aaaa".into())]);
+
+    // Multi-selection includes both hash and numeric ID fallback for non-destructive ops.
+    app.selected.insert(0);
+    app.selected.insert(1);
+    assert_eq!(
+        app.target_refs(),
+        vec![TorrentRef::Hash("aaaa".into()), TorrentRef::Id(2)]
+    );
+}
