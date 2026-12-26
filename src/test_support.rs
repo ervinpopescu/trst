@@ -115,6 +115,11 @@ impl ScriptedServer {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("scripted request was not received")
     }
+
+    /// Returns the requests received so far without waiting for more.
+    pub fn received(&self) -> Vec<Request> {
+        self.requests.try_iter().collect()
+    }
 }
 
 impl Drop for ScriptedServer {
@@ -176,6 +181,8 @@ pub fn success(arguments: Value) -> Response {
         "arguments": arguments,
     }))
 }
+
+pub const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// Replaces the `dirs` crate in unit tests: each test thread has its own empty user profile.
 pub mod dirs {

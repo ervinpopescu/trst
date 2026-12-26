@@ -45,7 +45,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 
     match &app.modal {
-        Some(Modal::Confirm(c)) => draw_confirm(f, *c, f.area()),
+        Some(Modal::Confirm { kind, .. }) => draw_confirm(f, *kind, f.area()),
         Some(Modal::AddUrl(s)) => {
             let suggestions = if s.starts_with('/') || s.starts_with("./") || s.starts_with("~/") {
                 Some(util::get_torrent_file_suggestions(s))
@@ -70,7 +70,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 Some(suggestions),
             )
         }
-        Some(Modal::ChangeLocation(location)) => {
+        Some(Modal::ChangeLocation { location, .. }) => {
             let suggestions = location_suggestions(location, app);
             draw_input(
                 f,

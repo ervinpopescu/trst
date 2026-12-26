@@ -143,11 +143,13 @@ fn test_tick_autoclear_clears_after_expiry() {
         Config::default(),
     );
     app.last_error = Some("stale error".into());
+    app.dirty = false;
     // Simulate an error that occurred 11 seconds ago.
     app.error_since = Some(Instant::now() - Duration::from_secs(11));
     app.tick_autoclear();
     assert!(app.last_error.is_none());
     assert!(app.error_since.is_none());
+    assert!(app.dirty, "clearing an expired error must trigger redraw");
 }
 
 #[test]
@@ -157,10 +159,12 @@ fn test_tick_autoclear_does_not_clear_recent_error() {
         Config::default(),
     );
     app.last_error = Some("fresh error".into());
+    app.dirty = false;
     app.error_since = Some(Instant::now());
     app.tick_autoclear();
     assert_eq!(app.last_error.as_deref(), Some("fresh error"));
     assert!(app.error_since.is_some());
+    assert!(!app.dirty);
 }
 
 #[test]
@@ -169,9 +173,11 @@ fn test_tick_autoclear_noop_when_no_error() {
         TransmissionClient::new("http://dummy", None, None),
         Config::default(),
     );
+    app.dirty = false;
     app.tick_autoclear();
     assert!(app.last_error.is_none());
     assert!(app.error_since.is_none());
+    assert!(!app.dirty);
 }
 
 #[test]
