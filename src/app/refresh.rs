@@ -105,6 +105,36 @@ fn apply_torrent_delta(app: &mut App, delta: TorrentsArgs) -> bool {
     true
 }
 
+fn fetch_torrent_list(
+    client: &TransmissionClient,
+    tx: &mpsc::Sender<RefreshMsg>,
+    need_full: bool,
+    need_dir: bool,
+    list_fields: &'static [&'static str],
+    discovered_dir: &mut Option<String>,
+) {
+    if need_full {
+        let r = client.get_torrents(list_fields);
+        if need_dir && let Ok(ref list) = r {
+            *discovered_dir = list
+                .iter()
+                .find(|t| !t.download_dir.is_empty())
+                .map(|t| t.download_dir.clone());
+        }
+        let _ = tx.send(RefreshMsg::Torrents(r));
+    } else {
+        let r = client.get_torrents_delta(list_fields);
+        if need_dir && let Ok(ref delta) = r {
+            *discovered_dir = delta
+                .torrents
+                .iter()
+                .find(|t| !t.download_dir.is_empty())
+                .map(|t| t.download_dir.clone());
+        }
+        let _ = tx.send(RefreshMsg::TorrentsDelta(r));
+    }
+}
+
 fn replace_torrent_list(app: &mut App, mut list: Vec<Torrent>) {
     let (selected_ids, cursor_id) = {
         let selected_ids: Vec<i64> = app
@@ -242,41 +272,30 @@ impl AppRefresh for App {
             let mut discovered_dir: Option<String> = None;
             match view {
                 View::TorrentList => {
-                    if need_full {
-                        let r = client.get_torrents(list_fields);
-                        if need_dir && let Ok(ref list) = r {
-                            discovered_dir = list
-                                .iter()
-                                .find(|t| !t.download_dir.is_empty())
-                                .map(|t| t.download_dir.clone());
-                        }
-                        let _ = tx.send(RefreshMsg::Torrents(r));
-                    } else {
-                        let r = client.get_torrents_delta(list_fields);
-                        if need_dir && let Ok(ref delta) = r {
-                            discovered_dir = delta
-                                .torrents
-                                .iter()
-                                .find(|t| !t.download_dir.is_empty())
-                                .map(|t| t.download_dir.clone());
-                        }
-                        let _ = tx.send(RefreshMsg::TorrentsDelta(r));
-                    }
+                    fetch_torrent_list(
+                        &client,
+                        &tx,
+                        need_full,
+                        need_dir,
+                        list_fields,
+                        &mut discovered_dir,
+                    );
+                }
+                #[cfg(feature = "rsync")]
+                View::Rsync => {
+                    fetch_torrent_list(
+                        &client,
+                        &tx,
+                        need_full,
+                        need_dir,
+                        list_fields,
+                        &mut discovered_dir,
+                    );
                 }
                 View::Files | View::Details => {
                     if let Some(id) = detail_id {
                         let r = client.get_torrent(id, TORRENT_DETAIL_FIELDS);
                         let _ = tx.send(RefreshMsg::Detail(Box::new(r)));
-                    }
-                }
-                #[cfg(feature = "rsync")]
-                View::Rsync => {
-                    if need_full {
-                        let r = client.get_torrents(list_fields);
-                        let _ = tx.send(RefreshMsg::Torrents(r));
-                    } else {
-                        let r = client.get_torrents_delta(list_fields);
-                        let _ = tx.send(RefreshMsg::TorrentsDelta(r));
                     }
                 }
             }
