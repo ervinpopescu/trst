@@ -1,4 +1,6 @@
 mod app;
+#[cfg(test)]
+mod bench_scale;
 mod client;
 mod config;
 mod credentials;
