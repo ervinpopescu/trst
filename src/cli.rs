@@ -165,10 +165,8 @@ fn init_keyring_backend() {}
 fn resolve_url(args: &Args, config: &config::Config) -> (String, Option<String>) {
     let url = if !args.url.is_empty() {
         args.url.clone()
-    } else if let Some(url) = config.connection.url.clone() {
-        url
     } else {
-        "http://localhost:9091/transmission/rpc".to_string()
+        config.connection.effective_url().to_string()
     };
     let pending_url = (!args.url.is_empty()).then(|| url.clone());
     (url, pending_url)
@@ -185,28 +183,44 @@ where
     S: FnOnce(&str, &str, &str) -> Result<(), String>,
     L: FnOnce(&str) -> Option<(String, String)>,
 {
+    // Reuse config-file credentials only when they belong to the same origin.
+    let config_matches_url = config.connection.credentials_match_url(url);
     let username = args
         .username
         .as_deref()
-        .or(config.connection.username.as_deref())
+        .or_else(|| {
+            config_matches_url
+                .then_some(config.connection.username.as_deref())
+                .flatten()
+        })
         .map(str::to_string);
     let password = args
         .password
         .as_deref()
-        .or(config.connection.password.as_deref())
+        .or_else(|| {
+            config_matches_url
+                .then_some(config.connection.password.as_deref())
+                .flatten()
+        })
         .map(str::to_string);
 
     match (username, password) {
         (Some(username), Some(password)) => {
-            config.connection.url = Some(url.to_string());
+            let other_origin_creds = config.connection.has_credentials_for_other_origin(url);
             if save_credentials(url, &username, &password).is_err() {
+                config.connection.url = Some(url.to_string());
                 config.connection.username = Some(username.clone());
                 config.connection.password = Some(password.clone());
+                (Some((username, password)), true)
+            } else if other_origin_creds {
+                // Keep the config file's existing URL and login paired together untouched.
+                (Some((username, password)), false)
             } else {
+                config.connection.url = Some(url.to_string());
                 config.connection.username = None;
                 config.connection.password = None;
+                (Some((username, password)), true)
             }
-            (Some((username, password)), true)
         }
         _ => (load_credentials(url), false),
     }

@@ -175,6 +175,10 @@ fn test_persist_credentials_impl_config_fallback_on_save_error() {
     )
     .unwrap();
     let cfg = crate::config::Config::load_from(&cfg_path);
+    assert_eq!(
+        cfg.connection.url.as_deref(),
+        Some("http://test.invalid/rpc")
+    );
     assert_eq!(cfg.connection.username.as_deref(), Some("alice"));
     assert_eq!(cfg.connection.password.as_deref(), Some("secret"));
 }

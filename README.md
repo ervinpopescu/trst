@@ -29,7 +29,7 @@ Simply run `trst` from your terminal. By default, it will attempt to connect to 
 trst --url http://192.168.1.100:9091/transmission/rpc --username admin --password secret
 ```
 
-*(Note: Credentials provided via the CLI are saved to the OS keyring when available, with a config-file fallback. The `--password` value is visible in process listings and shell history. Credentials entered in the authentication modal are saved only after a successful request.)*
+*(Note: Credentials provided via the CLI are saved to the OS keyring when available, with a config-file fallback. Config-file credentials are only sent when the target URL has the same scheme, host, and port as `connection.url` (when `connection.url` is omitted, it defaults to `http://localhost:9091/transmission/rpc`). When connecting to another URL with `--url`, `connection.url` is left unchanged if the config file holds a username or password for another origin. Keyring entries are matched by the exact target URL. For any other URL, only credentials supplied for that URL via `--username`/`--password`, a matching keyring entry, or the authentication modal are sent; otherwise no credentials are sent. `trst` does not read credentials from environment variables. The `--password` value is visible in process listings and shell history. Credentials entered in the authentication modal are saved only after a successful request.)*
 
 ### CLI arguments
 
