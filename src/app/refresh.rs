@@ -398,6 +398,14 @@ impl AppRefresh for App {
                     has_trackers,
                 } => match result {
                     Ok((list, epoch)) => {
+                        // Ignore full lists from older daemon sessions.
+                        if epoch < self.last_session_epoch {
+                            continue;
+                        }
+                        if epoch < self.client.session_epoch() {
+                            self.have_full_snapshot = false;
+                            continue;
+                        }
                         let allow_id_fallback = epoch == self.last_session_epoch;
                         replace_torrent_list(self, list, allow_id_fallback);
                         self.have_full_snapshot = true;
