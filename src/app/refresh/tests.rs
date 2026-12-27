@@ -1639,3 +1639,55 @@ fn reopening_same_torrent_ignores_delayed_detail_and_accepts_next() {
     }
 }
 
+#[test]
+fn stale_full_list_from_older_session_is_ignored() {
+    // Case 1: epoch < last_session_epoch must not revert the list or epoch.
+    let mut app = make_app();
+    app.torrents = vec![detail_of(2, "b".repeat(40).as_str(), "new-session")];
+    app.rebuild_filter();
+    app.have_full_snapshot = true;
+    app.last_session_epoch = 2;
+
+    app.refresh_tx
+        .send(RefreshMsg::Torrents {
+            result: Ok((
+                vec![detail_of(1, "a".repeat(40).as_str(), "old-session")],
+                1,
+            )),
+            has_trackers: false,
+        })
+        .unwrap();
+    app.drain_results();
+
+    assert_eq!(app.last_session_epoch, 2);
+    assert!(app.have_full_snapshot);
+    assert_eq!(app.torrents.len(), 1);
+    assert_eq!(app.torrents[0].name, "new-session");
+
+    // Case 2: epoch < client.session_epoch() must not replace the list and forces a full resync.
+    let server = ScriptedServer::start(vec![
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-1"),
+        success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+        Response::status(409, "Conflict").header("X-Transmission-Session-Id", "sid-2"),
+        success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+    ]);
+    let mut app = app_for_server(&server);
+    let _ = app.client.session_stats();
+    let _ = app.client.session_stats();
+    assert_eq!(app.client.session_epoch(), 1);
+    app.have_full_snapshot = true;
+    app.torrents = vec![detail_of(9, "c".repeat(40).as_str(), "before")];
+    app.rebuild_filter();
+
+    app.refresh_tx
+        .send(RefreshMsg::Torrents {
+            result: Ok((vec![detail_of(1, "a".repeat(40).as_str(), "s1")], 0)),
+            has_trackers: false,
+        })
+        .unwrap();
+    app.drain_results();
+
+    assert_eq!(app.last_session_epoch, 0);
+    assert!(!app.have_full_snapshot);
+    assert_eq!(app.torrents[0].name, "before");
+}
