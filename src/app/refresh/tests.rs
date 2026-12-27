@@ -756,6 +756,14 @@ fn test_trigger_event_snapshot_and_drain() {
         serde_json::json!({"torrents": [{"id": 5, "name": "EvTorrent", "status": 4, "percentDone": 0.5}]}),
     )]);
     let mut app = app_for_server(&server);
+    app.events
+        .on_torrent_added
+        .push(crate::events::CompiledRule {
+            require_labels: None,
+            require_tracker: None,
+            name_pattern: None,
+            actions: Vec::new(),
+        });
 
     assert!(!app.event_snapshot_in_flight);
     app.trigger_event_snapshot();
@@ -772,6 +780,30 @@ fn test_trigger_event_snapshot_and_drain() {
     }
 
     assert!(!app.event_snapshot_in_flight);
+}
+
+#[test]
+fn handle_tick_in_detail_views_skips_event_snapshot_without_rules() {
+    use crate::test_support::HASH_A;
+    for view in [View::Files, View::Details] {
+        let server = ScriptedServer::start(vec![
+            success(serde_json::json!({"torrents": [{"id": 7, "hashString": HASH_A}]})),
+            success(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+            success(serde_json::json!({"path": "/dl", "size-bytes": 100})),
+        ]);
+        let mut app = app_for_server(&server);
+        app.view = view;
+        app.detail_torrent = Some(detail_of(7, HASH_A, "alpha"));
+
+        app.handle_tick();
+        assert!(!app.event_snapshot_in_flight);
+        wait_for_background_refresh(&mut app);
+
+        let detail = server.request();
+        assert_eq!(detail.method(), "torrent-get");
+        assert_eq!(detail.arguments()["ids"], serde_json::json!([HASH_A]));
+        assert_eq!(server.request().method(), "session-stats");
+    }
 }
 
 #[test]

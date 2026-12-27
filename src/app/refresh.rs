@@ -537,7 +537,7 @@ impl AppRefresh for App {
     }
 
     fn trigger_event_snapshot(&mut self) {
-        if self.event_snapshot_in_flight {
+        if self.event_snapshot_in_flight || !self.has_event_rules() {
             return;
         }
         self.event_snapshot_in_flight = true;
