@@ -192,6 +192,7 @@ fn test_drain_detail_ok_some_updates_detail_torrent() {
     app.refresh_tx
         .send(RefreshMsg::Detail {
             hash: "a".repeat(40),
+            generation: 0,
             result: Box::new(Ok(Some(t))),
         })
         .unwrap();
@@ -216,6 +217,7 @@ fn test_drain_detail_ok_none_resets_to_torrent_list() {
     app.refresh_tx
         .send(RefreshMsg::Detail {
             hash: "a".repeat(40),
+            generation: 0,
             result: Box::new(Ok(None)),
         })
         .unwrap();
@@ -231,6 +233,7 @@ fn test_drain_detail_err_sets_last_error() {
     app.refresh_tx
         .send(RefreshMsg::Detail {
             hash: "a".repeat(40),
+            generation: 0,
             result: Box::new(Err("timeout".into())),
         })
         .unwrap();
@@ -440,6 +443,7 @@ fn test_drain_results_detail_401_opens_auth_modal() {
     app.refresh_tx
         .send(RefreshMsg::Detail {
             hash: "a".repeat(40),
+            generation: 0,
             result: Box::new(Err("HTTP 401 Unauthorized".into())),
         })
         .unwrap();
@@ -1505,3 +1509,133 @@ fn late_detail_result_does_not_replace_another_open_torrent() {
 
     assert_eq!(app.detail_torrent.as_ref().unwrap().hash_string, HASH_B);
 }
+
+#[test]
+fn stale_detail_result_does_not_revert_toggle_or_set_error() {
+    use crate::protocol::FileStats;
+    use crate::test_support::HASH_A;
+
+    let server = ScriptedServer::start(vec![
+        success(serde_json::json!({})),
+        success(serde_json::json!({
+            "torrents": [{
+                "id": 7,
+                "hashString": HASH_A,
+                "name": "alpha",
+                "fileStats": [{"wanted": false, "priority": 0, "bytesCompleted": 0}]
+            }]
+        })),
+    ]);
+    let mut app = app_for_server(&server);
+    app.view = View::Files;
+    let initial = Torrent {
+        file_stats: vec![FileStats {
+            wanted: true,
+            ..Default::default()
+        }],
+        ..detail_of(7, HASH_A, "alpha")
+    };
+    app.detail_torrent = Some(initial.clone());
+    let stale_gen = app.detail_generation;
+
+    // User toggles the file wanted state, which runs a synchronous refresh_detail().
+    app.toggle_file_wanted();
+    assert!(!app.detail_torrent.as_ref().unwrap().file_stats[0].wanted);
+
+    // An older background detail response arrives afterwards and must be ignored.
+    app.dirty = false;
+    app.refresh_tx
+        .send(RefreshMsg::Detail {
+            hash: HASH_A.into(),
+            generation: stale_gen,
+            result: Box::new(Ok(Some(initial))),
+        })
+        .unwrap();
+    app.refresh_tx
+        .send(RefreshMsg::Detail {
+            hash: HASH_A.into(),
+            generation: stale_gen,
+            result: Box::new(Err("stale timeout".into())),
+        })
+        .unwrap();
+    app.drain_results();
+
+    assert!(!app.detail_torrent.as_ref().unwrap().file_stats[0].wanted);
+    assert!(app.last_error.is_none());
+    assert!(!app.dirty);
+}
+
+#[test]
+fn reopening_same_torrent_ignores_delayed_detail_and_accepts_next() {
+    use crate::protocol::FileStats;
+    use crate::test_support::HASH_A;
+
+    for open_key in [KeyCode::Enter, KeyCode::Tab] {
+        let server = ScriptedServer::start(vec![
+            success(serde_json::json!({
+                "torrents": [{
+                    "id": 7,
+                    "hashString": HASH_A,
+                    "name": "alpha",
+                    "fileStats": [{"wanted": true, "priority": 0, "bytesCompleted": 0}]
+                }]
+            })),
+            success(serde_json::json!({
+                "torrents": [{
+                    "id": 7,
+                    "hashString": HASH_A,
+                    "name": "alpha",
+                    "fileStats": [{"wanted": true, "priority": 0, "bytesCompleted": 0}]
+                }]
+            })),
+        ]);
+        let mut app = app_for_server(&server);
+        app.torrents = vec![detail_of(7, HASH_A, "alpha")];
+        app.rebuild_filter();
+
+        // Open, capture the in-flight generation, close, then reopen the same torrent.
+        app.handle_key(KeyEvent::new(open_key, KeyModifiers::NONE));
+        let stale_gen = app.detail_generation;
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert_eq!(app.view, View::TorrentList);
+        app.handle_key(KeyEvent::new(open_key, KeyModifiers::NONE));
+        assert!(app.detail_generation != stale_gen);
+
+        let stale = Torrent {
+            file_stats: vec![FileStats {
+                wanted: false,
+                ..Default::default()
+            }],
+            ..detail_of(7, HASH_A, "stale")
+        };
+        app.refresh_tx
+            .send(RefreshMsg::Detail {
+                hash: HASH_A.into(),
+                generation: stale_gen,
+                result: Box::new(Ok(Some(stale))),
+            })
+            .unwrap();
+        app.drain_results();
+        assert_eq!(app.detail_torrent.as_ref().unwrap().name, "alpha");
+        assert!(app.detail_torrent.as_ref().unwrap().file_stats[0].wanted);
+
+        let fresh = Torrent {
+            file_stats: vec![FileStats {
+                wanted: false,
+                ..Default::default()
+            }],
+            ..detail_of(7, HASH_A, "fresh")
+        };
+        app.refresh_tx
+            .send(RefreshMsg::Detail {
+                hash: HASH_A.into(),
+                generation: app.detail_generation,
+                result: Box::new(Ok(Some(fresh))),
+            })
+            .unwrap();
+        app.drain_results();
+        assert_eq!(app.detail_torrent.as_ref().unwrap().name, "fresh");
+        assert!(!app.detail_torrent.as_ref().unwrap().file_stats[0].wanted);
+    }
+}
+

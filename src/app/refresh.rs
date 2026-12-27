@@ -204,8 +204,16 @@ fn open_detail_hash(app: &App) -> Option<String> {
         .filter(|hash| !hash.is_empty())
 }
 
-/// Applies a detail response for `hash`, unless another torrent was opened meanwhile.
-fn apply_detail(app: &mut App, hash: &str, result: Result<Option<Torrent>, String>) {
+/// Applies a detail response for `hash`, unless a newer request or another torrent superseded it.
+fn apply_detail(
+    app: &mut App,
+    hash: &str,
+    generation: u64,
+    result: Result<Option<Torrent>, String>,
+) {
+    if generation != app.detail_generation {
+        return;
+    }
     app.dirty = true;
     match result {
         Err(e) => {
@@ -297,10 +305,12 @@ impl AppRefresh for App {
         let Some(hash) = open_detail_hash(self) else {
             return;
         };
+        let generation = self.detail_generation.wrapping_add(1);
+        self.detail_generation = generation;
         let result = self
             .client
             .get_torrent_by_hash(&hash, TORRENT_DETAIL_FIELDS);
-        apply_detail(self, &hash, result);
+        apply_detail(self, &hash, generation, result);
     }
 
     /// Spawn a background thread to refresh data for the current tick.
@@ -316,6 +326,7 @@ impl AppRefresh for App {
         let tx = self.refresh_tx.clone();
         let view = self.view;
         let detail_hash = open_detail_hash(self);
+        let detail_generation = self.detail_generation;
         let free_tick = self.free_space_tick;
         let default_dir = self.default_download_dir.clone();
         let need_dir = default_dir.is_none();
@@ -356,6 +367,7 @@ impl AppRefresh for App {
                         let r = client.get_torrent_by_hash(&hash, TORRENT_DETAIL_FIELDS);
                         let _ = tx.send(RefreshMsg::Detail {
                             hash,
+                            generation: detail_generation,
                             result: Box::new(r),
                         });
                     }
@@ -462,7 +474,11 @@ impl AppRefresh for App {
                         self.dirty = true;
                     }
                 },
-                RefreshMsg::Detail { hash, result } => apply_detail(self, &hash, *result),
+                RefreshMsg::Detail {
+                    hash,
+                    generation,
+                    result,
+                } => apply_detail(self, &hash, generation, *result),
                 RefreshMsg::EventSnapshot(result) => {
                     self.event_snapshot_in_flight = false;
                     match result {
