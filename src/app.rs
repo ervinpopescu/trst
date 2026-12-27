@@ -53,6 +53,8 @@ pub enum RefreshMsg {
     Detail {
         /// `hashString` that was requested; the user can open another torrent meanwhile.
         hash: String,
+        /// Generation captured when the request started; older results are ignored.
+        generation: u64,
         result: Box<Result<Option<Torrent>, String>>,
     },
     /// Session stats, free disk space, and default download directory update.
@@ -238,6 +240,8 @@ pub struct App {
 
     /// Torrent metadata object currently opened in file or details view.
     pub detail_torrent: Option<Torrent>,
+    /// Monotonic generation bumped when opening or synchronously refreshing a detail torrent.
+    detail_generation: u64,
     /// Cursor index in the file listing of `detail_torrent`.
     pub file_cursor: usize,
     /// Set of selected file indices in `detail_torrent` for bulk priority/wanted operations.
@@ -331,6 +335,7 @@ impl App {
             filter_input: String::new(),
             filtered_indices: Vec::new(),
             detail_torrent: None,
+            detail_generation: 0,
             file_cursor: 0,
             file_selected: BTreeSet::new(),
             #[cfg(feature = "rsync")]

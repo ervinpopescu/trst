@@ -192,6 +192,7 @@ impl AppHandlers for App {
             }
         } else if b.enter.matches(code, mods) {
             if let Some(torrent) = fetch_detail_at_cursor(self) {
+                self.detail_generation = self.detail_generation.wrapping_add(1);
                 self.detail_torrent = Some(torrent);
                 self.file_cursor = 0;
                 self.file_selected.clear();
@@ -199,6 +200,7 @@ impl AppHandlers for App {
             }
         } else if b.details.matches(code, mods) {
             if let Some(torrent) = fetch_detail_at_cursor(self) {
+                self.detail_generation = self.detail_generation.wrapping_add(1);
                 self.detail_torrent = Some(torrent);
                 self.view = View::Details;
             }
