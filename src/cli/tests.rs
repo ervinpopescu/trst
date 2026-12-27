@@ -173,6 +173,7 @@ fn resolve_auth_saves_cli_credentials_and_clears_plaintext_config() {
     cli.username = Some("cli-user".into());
     cli.password = Some("cli-pass".into());
     let mut config = config::Config::default();
+    config.connection.url = Some("https://example.test/rpc".into());
     config.connection.username = Some("old-user".into());
     config.connection.password = Some("old-pass".into());
     let mut saved = None;
@@ -233,6 +234,7 @@ fn resolve_auth_combines_cli_and_config_then_migrates_to_store() {
     cli.username = Some("new-user".into());
     let mut config = config::Config::default();
     let configured_value = ["configured", "test", "value"].join("-");
+    config.connection.url = Some("https://example.test/rpc".into());
     config.connection.username = Some("old-user".into());
     config.connection.password = Some(configured_value.clone());
 
@@ -274,6 +276,224 @@ fn resolve_auth_loads_stored_credentials_when_inputs_are_incomplete() {
     assert_eq!(loaded_url.as_deref(), Some("https://example.test/rpc"));
     assert_eq!(auth, Some(("stored-user".into(), "stored-pass".into())));
     assert!(!changed);
+}
+
+#[test]
+fn resolve_auth_ignores_config_credentials_for_other_origins() {
+    let mut config = config::Config::default();
+    config.connection.url = Some("http://127.0.0.1:9091/transmission/rpc".into());
+    config.connection.username = Some("alice".into());
+    config.connection.password = Some("secret".into());
+
+    // Different host, port, scheme, or missing config URL must not reuse config auth.
+    for target in [
+        "http://other.example:9091/transmission/rpc",
+        "http://127.0.0.1:9092/transmission/rpc",
+        "https://127.0.0.1:9091/transmission/rpc",
+    ] {
+        let mut loaded = None;
+        let (auth, changed) = resolve_auth(
+            &empty_args(),
+            &mut config,
+            target,
+            |_, _, _| panic!("config auth must not be saved for another origin"),
+            |url| {
+                loaded = Some(url.to_string());
+                None
+            },
+        );
+        assert_eq!(loaded.as_deref(), Some(target));
+        assert!(auth.is_none(), "must not send config auth to {target}");
+        assert!(!changed);
+    }
+
+    // Partial CLI username must not pull the password from another origin.
+    let mut partial = empty_args();
+    partial.username = Some("bob".into());
+    let (auth, changed) = resolve_auth(
+        &partial,
+        &mut config,
+        "http://127.0.0.1:9092/transmission/rpc",
+        |_, _, _| panic!("must not combine CLI user with other origin's password"),
+        |_| None,
+    );
+    assert!(auth.is_none());
+    assert!(!changed);
+
+    // Same scheme, host, and effective default port may reuse config auth.
+    config.connection.url = Some("http://example.test/transmission/rpc".into());
+    let (auth, changed) = resolve_auth(
+        &empty_args(),
+        &mut config,
+        "http://example.test:80/other/rpc",
+        |_, _, _| Ok(()),
+        |_| panic!("same-origin config auth should be used"),
+    );
+    assert_eq!(auth, Some(("alice".into(), "secret".into())));
+    assert!(changed);
+
+    // CLI credentials for another origin must not wipe config credentials when keyring succeeds.
+    let mut cli_other = empty_args();
+    cli_other.username = Some("bob".into());
+    cli_other.password = Some("secret-b".into());
+    config.connection.url = Some("http://127.0.0.1:9091/transmission/rpc".into());
+    config.connection.username = Some("alice".into());
+    config.connection.password = Some("secret".into());
+    let (auth, changed) = resolve_auth(
+        &cli_other,
+        &mut config,
+        "http://127.0.0.1:9092/transmission/rpc",
+        |url, user, pass| {
+            assert_eq!(url, "http://127.0.0.1:9092/transmission/rpc");
+            assert_eq!(user, "bob");
+            assert_eq!(pass, "secret-b");
+            Ok(())
+        },
+        |_| panic!("must not load keyring when complete CLI auth is provided"),
+    );
+    assert_eq!(auth, Some(("bob".into(), "secret-b".into())));
+    assert!(!changed);
+    assert_eq!(
+        config.connection.url.as_deref(),
+        Some("http://127.0.0.1:9091/transmission/rpc")
+    );
+    assert_eq!(config.connection.username.as_deref(), Some("alice"));
+    assert_eq!(config.connection.password.as_deref(), Some("secret"));
+
+    // When keyring fails for CLI credentials on another origin, URL and login move together.
+    let (auth, changed) = resolve_auth(
+        &cli_other,
+        &mut config,
+        "http://127.0.0.1:9092/transmission/rpc",
+        |_, _, _| Err("keyring unavailable".into()),
+        |_| panic!("must not load keyring when complete CLI auth is provided"),
+    );
+    assert_eq!(auth, Some(("bob".into(), "secret-b".into())));
+    assert!(changed);
+    assert_eq!(
+        config.connection.url.as_deref(),
+        Some("http://127.0.0.1:9092/transmission/rpc")
+    );
+    assert_eq!(config.connection.username.as_deref(), Some("bob"));
+    assert_eq!(config.connection.password.as_deref(), Some("secret-b"));
+
+    // Same-origin partial CLI username + keyring failure writes URL, user, and password together.
+    let mut partial_same = empty_args();
+    partial_same.username = Some("bob-2".into());
+    let (auth, changed) = resolve_auth(
+        &partial_same,
+        &mut config,
+        "http://127.0.0.1:9092/other/rpc",
+        |_, _, _| Err("keyring unavailable".into()),
+        |_| panic!("same-origin config password should be combined"),
+    );
+    assert_eq!(auth, Some(("bob-2".into(), "secret-b".into())));
+    assert!(changed);
+    assert_eq!(
+        config.connection.url.as_deref(),
+        Some("http://127.0.0.1:9092/other/rpc")
+    );
+    assert_eq!(config.connection.username.as_deref(), Some("bob-2"));
+    assert_eq!(config.connection.password.as_deref(), Some("secret-b"));
+
+    // Missing connection.url means DEFAULT_URL only.
+    config.connection.url = None;
+    config.connection.username = Some("alice".into());
+    config.connection.password = Some("secret".into());
+    for target in [
+        "http://127.0.0.1:9091/transmission/rpc",
+        "http://other.example:9091/transmission/rpc",
+    ] {
+        let (auth, changed) = resolve_auth(
+            &empty_args(),
+            &mut config,
+            target,
+            |_, _, _| panic!("default-URL config auth must not be sent to {target}"),
+            |_| None,
+        );
+        assert!(auth.is_none(), "must not send config auth to {target}");
+        assert!(!changed);
+    }
+
+    let (auth, changed) = resolve_auth(
+        &empty_args(),
+        &mut config,
+        config::DEFAULT_URL,
+        |url, user, pass| {
+            assert_eq!(url, config::DEFAULT_URL);
+            assert_eq!(user, "alice");
+            assert_eq!(pass, "secret");
+            Ok(())
+        },
+        |_| panic!("default-URL config auth should be used for DEFAULT_URL"),
+    );
+    assert_eq!(auth, Some(("alice".into(), "secret".into())));
+    assert!(changed);
+    assert_eq!(config.connection.url.as_deref(), Some(config::DEFAULT_URL));
+}
+
+#[test]
+fn pending_url_save_leaves_other_origin_credentials_intact_across_relaunch() {
+    use crate::app::{App, AppRefresh};
+    use crate::client::TransmissionClient;
+    use crate::test_support::{Response, ScriptedServer};
+
+    let ok = |args| Response::json(serde_json::json!({"result": "success", "arguments": args}));
+    let url_a = "http://127.0.0.1:9091/transmission/rpc";
+    for (cfg_url, user, pass) in [
+        (Some(url_a), Some("alice"), Some("secret")),
+        (Some(url_a), Some("alice"), None),
+        (Some(url_a), None, Some("secret")),
+        (None, Some("alice"), Some("secret")),
+    ] {
+        let server = ScriptedServer::start(vec![
+            ok(serde_json::json!({"torrents": [{"id": 1, "name": "b", "downloadDir": "/dl"}]})),
+            ok(serde_json::json!({"torrentCount": 1, "downloadSpeed": 0})),
+            ok(serde_json::json!({"path": "/dl", "size-bytes": 100})),
+        ]);
+        let url_b = server.url.clone();
+
+        let mut initial = config::Config::default();
+        initial.connection.url = cfg_url.map(str::to_string);
+        initial.connection.username = user.map(str::to_string);
+        initial.connection.password = pass.map(str::to_string);
+        initial.save().unwrap();
+        let raw_before = std::fs::read_to_string(config::config_path()).unwrap();
+
+        // Start 1: --url B succeeds and applies its full torrent list.
+        let mut app = App::new(
+            TransmissionClient::new(&url_b, None, None),
+            config::Config::load(),
+        )
+        .with_pending_url_save(Some(url_b.clone()));
+        app.trigger_refresh();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.torrents.is_empty() && std::time::Instant::now() < deadline {
+            app.drain_results();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.torrents.len(), 1);
+        assert!(app.last_error.is_none());
+        assert_eq!(
+            std::fs::read_to_string(config::config_path()).unwrap(),
+            raw_before
+        );
+
+        // Start 2: plain launch must keep the original URL and send nothing to B.
+        let mut relaunched = config::Config::load();
+        let (resolved_url, pending) = resolve_url(&empty_args(), &relaunched);
+        assert_eq!(resolved_url, cfg_url.unwrap_or(config::DEFAULT_URL));
+        assert!(pending.is_none());
+        let (auth_for_b, changed) = resolve_auth(
+            &empty_args(),
+            &mut relaunched,
+            &url_b,
+            |_, _, _| Ok(()),
+            |_| None,
+        );
+        assert!(auth_for_b.is_none());
+        assert!(!changed);
+    }
 }
 
 #[test]

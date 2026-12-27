@@ -398,9 +398,12 @@ impl AppRefresh for App {
                         persist_pending_credentials(self);
                         if let Some(url) = self.pending_url_save.take() {
                             let mut cfg = crate::config::Config::load();
-                            cfg.connection.url = Some(url);
-                            if let Err(e) = cfg.save() {
-                                self.set_error(format!("failed to save config: {e}"));
+                            // Never rebind saved config credentials to another origin.
+                            if !cfg.connection.has_credentials_for_other_origin(&url) {
+                                cfg.connection.url = Some(url);
+                                if let Err(e) = cfg.save() {
+                                    self.set_error(format!("failed to save config: {e}"));
+                                }
                             }
                         }
                         if self.has_event_rules() {

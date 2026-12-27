@@ -456,6 +456,7 @@ where
 {
     if save_fn(url, username, password).is_err() {
         let mut cfg = crate::config::Config::load_from(cfg_path);
+        cfg.connection.url = Some(url.to_string());
         cfg.connection.username = Some(username.to_string());
         cfg.connection.password = Some(password.to_string());
         cfg.save_to(cfg_path).map_err(|e| e.to_string())?;

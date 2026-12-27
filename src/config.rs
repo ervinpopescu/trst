@@ -16,6 +16,17 @@ pub struct Config {
     pub events: EventsConfig,
 }
 
+pub(crate) const DEFAULT_URL: &str = "http://localhost:9091/transmission/rpc";
+
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (url::Url::parse(a), url::Url::parse(b)) else {
+        return false;
+    };
+    a.scheme() == b.scheme()
+        && a.host() == b.host()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct ConnectionConfig {
@@ -23,6 +34,23 @@ pub struct ConnectionConfig {
     pub username: Option<String>,
     pub password: Option<String>,
     pub timeout: Option<u64>,
+}
+
+impl ConnectionConfig {
+    /// Configured RPC URL, or the default local endpoint when omitted.
+    pub(crate) fn effective_url(&self) -> &str {
+        self.url.as_deref().unwrap_or(DEFAULT_URL)
+    }
+
+    /// True when config-file credentials may be used for `url`.
+    pub(crate) fn credentials_match_url(&self, url: &str) -> bool {
+        same_origin(self.effective_url(), url)
+    }
+
+    /// True when the config file holds a login for an origin other than `url`.
+    pub(crate) fn has_credentials_for_other_origin(&self, url: &str) -> bool {
+        (self.username.is_some() || self.password.is_some()) && !self.credentials_match_url(url)
+    }
 }
 
 #[derive(Deserialize, Serialize, Default)]
