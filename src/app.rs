@@ -4,12 +4,6 @@ pub mod handlers;
 pub mod navigation;
 pub mod refresh;
 
-pub use actions::AppActions;
-pub use filter::AppFilter;
-pub use handlers::AppHandlers;
-pub use navigation::AppNavigation;
-pub use refresh::AppRefresh;
-
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, mpsc};
@@ -35,8 +29,6 @@ pub enum RefreshMsg {
     ActionComplete {
         /// `hashString` of the torrent, the key of its event queue.
         hash: String,
-        #[allow(dead_code)]
-        kind: crate::events::LifecycleEventKind,
         result: Result<crate::events::ActionProgress, crate::events::ActionFailure>,
     },
     /// Periodic torrent list update from Transmission daemon, tagged with session epoch and tracker presence.
@@ -368,13 +360,14 @@ impl App {
 
     fn daemon_host(&self) -> Option<(String, bool)> {
         let url = url::Url::parse(&self.client.url).ok()?;
-        match url.host()? {
-            url::Host::Domain(host) => {
-                Some((host.to_string(), host.eq_ignore_ascii_case("localhost")))
-            }
-            url::Host::Ipv4(address) => Some((address.to_string(), address.is_loopback())),
-            url::Host::Ipv6(address) => Some((address.to_string(), address.is_loopback())),
-        }
+        let host = url.host()?;
+        let is_local = util::is_loopback_host(host.clone());
+        let host = match host {
+            url::Host::Domain(host) => host.to_owned(),
+            url::Host::Ipv4(address) => address.to_string(),
+            url::Host::Ipv6(address) => address.to_string(),
+        };
+        Some((host, is_local))
     }
 
     /// Returns the remote hostname for SSH if the connection is not to localhost.
@@ -554,7 +547,6 @@ impl App {
                 );
                 let _ = tx.send(RefreshMsg::ActionComplete {
                     hash: batch.torrent.hash_string,
-                    kind: batch.kind,
                     result,
                 });
             });

@@ -1,5 +1,7 @@
 use super::*;
 use crate::config::ThemeConfig;
+use crate::protocol::Torrent;
+use crate::test_support::{assert_buffer_contains, buffer_text, make_app, render_buffer};
 
 #[test]
 fn test_style_for_status_produces_fg() {
@@ -23,41 +25,11 @@ fn test_style_for_status_distinct_colors() {
 }
 
 #[test]
-fn test_draw_empty_list() {
-    use crate::app::App;
-    use crate::client::TransmissionClient;
-    use crate::config::Config;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
+fn list_shows_status_sort_and_selection_styles() {
+    let mut app = make_app();
+    let render = |app: &App| render_buffer(120, 30, |f| draw(f, app, f.area()));
+    assert_buffer_contains(&render(&app), &["Torrents (0)", "Status", "Name"]);
 
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    app.rebuild_filter();
-
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| {
-            draw(f, &app, f.area());
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_draw_with_torrents_and_cursor() {
-    use crate::app::{App, SortColumn};
-    use crate::client::TransmissionClient;
-    use crate::config::Config;
-    use crate::protocol::Torrent;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
     app.torrents = vec![
         Torrent {
             id: 1,
@@ -86,55 +58,37 @@ fn test_draw_with_torrents_and_cursor() {
     app.sort_column = SortColumn::Name;
     app.sort_ascending = false;
 
-    let backend = TestBackend::new(120, 30);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| {
-            draw(f, &app, f.area());
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_draw_selected_and_cursor_combined() {
-    use crate::app::App;
-    use crate::client::TransmissionClient;
-    use crate::config::Config;
-    use crate::protocol::Torrent;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
+    let buffer = render(&app);
+    assert_buffer_contains(
+        &buffer,
+        &[
+            "Torrents (3)",
+            "Name▼",
+            "Downloading",
+            "alpha",
+            "Seeding",
+            "beta",
+            "Stopped",
+            "gamma",
+            "1.50",
+        ],
     );
-    app.torrents = vec![Torrent {
-        id: 1,
-        status: 1,
-        ..Default::default()
-    }];
-    app.rebuild_filter();
+    assert_eq!(buffer[(1, 2)].bg, parse_color(&app.theme.selected.bg));
+    assert_eq!(buffer[(1, 3)].bg, parse_color(&app.theme.cursor.bg));
+    assert_eq!(
+        buffer[(1, 4)].fg,
+        style_for_status(0, &app.theme).fg.unwrap()
+    );
     app.cursor = 0;
-    app.selected.insert(0);
-
-    let backend = TestBackend::new(80, 10);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
+    assert_eq!(
+        render(&app)[(1, 2)].bg,
+        parse_color(&app.theme.selected_cursor.bg)
+    );
 }
 
 #[test]
 fn test_draw_scrolls_viewport_to_keep_cursor_visible() {
-    use crate::app::App;
-    use crate::client::TransmissionClient;
-    use crate::config::Config;
-    use crate::protocol::Torrent;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = (0..60)
         .map(|i| Torrent {
             id: i as i64 + 1,
@@ -146,21 +100,10 @@ fn test_draw_scrolls_viewport_to_keep_cursor_visible() {
     app.rebuild_filter();
 
     // 10 rows total -> 3 for border/header, 7 visible torrent rows.
-    let backend = TestBackend::new(100, 10);
-    let mut terminal = Terminal::new(backend).unwrap();
+    let render = |app: &App| render_buffer(100, 10, |f| draw(f, app, f.area()));
 
-    // Scroll down to row 50.
     app.cursor = 50;
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-    let buf_text = |term: &Terminal<TestBackend>| -> String {
-        term.backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect()
-    };
-    let screen = buf_text(&terminal);
+    let screen = buffer_text(&render(&app));
     assert!(screen.contains("torrent-050"), "cursor row must be visible");
     assert!(
         !screen.contains("torrent-000"),
@@ -170,8 +113,7 @@ fn test_draw_scrolls_viewport_to_keep_cursor_visible() {
 
     // Scroll back up to row 0.
     app.cursor = 0;
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-    let screen = buf_text(&terminal);
+    let screen = buffer_text(&render(&app));
     assert!(screen.contains("torrent-000"), "row 0 must be visible");
     assert!(!screen.contains("torrent-050"));
     assert_eq!(app.list_scroll.get(), 0);
@@ -181,6 +123,6 @@ fn test_draw_scrolls_viewport_to_keep_cursor_visible() {
     app.rebuild_filter();
     app.cursor = 9;
     app.list_scroll.set(50);
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
+    assert_buffer_contains(&render(&app), &["torrent-009"]);
     assert_eq!(app.list_scroll.get(), 3);
 }

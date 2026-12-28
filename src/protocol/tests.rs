@@ -154,20 +154,24 @@ fn test_torrent_detail_fields_superset_of_list_fields() {
 }
 
 #[test]
-fn test_torrent_detail_fields_extras() {
-    // Fields only in detail, not list
+fn test_torrent_detail_fields_include_metadata() {
     let detail_only = [
         "hashString",
         "downloadDir",
         "addedDate",
         "files",
         "fileStats",
-        "peers",
     ];
     for field in detail_only {
         assert!(
             TORRENT_DETAIL_FIELDS.contains(&field),
             "TORRENT_DETAIL_FIELDS missing {field}"
+        );
+    }
+    for unused in ["sizeWhenDone", "leftUntilDone", "isFinished", "peers"] {
+        assert!(
+            !TORRENT_DETAIL_FIELDS.contains(&unused),
+            "unused poll field: {unused}"
         );
     }
 }

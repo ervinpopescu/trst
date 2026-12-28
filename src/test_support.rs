@@ -8,6 +8,57 @@ use std::thread::{self, JoinHandle};
 
 use serde_json::Value;
 
+pub fn app_with_url(url: &str) -> crate::app::App {
+    use crate::{app::App, client::TransmissionClient, config::Config};
+    App::new(TransmissionClient::new(url, None, None), Config::default())
+}
+
+pub fn make_app() -> crate::app::App {
+    app_with_url("http://dummy.invalid:9091/transmission/rpc")
+}
+
+pub fn make_key(
+    code: crossterm::event::KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
+) -> crossterm::event::KeyEvent {
+    crossterm::event::KeyEvent::new(code, modifiers)
+}
+
+pub fn app_for_server(server: &ScriptedServer) -> crate::app::App {
+    use crate::{app::App, client::TransmissionClient, config::Config};
+    App::new(
+        TransmissionClient::new(&server.url, None, Some(2)),
+        Config::default(),
+    )
+}
+
+pub fn render_buffer(
+    width: u16,
+    height: u16,
+    draw: impl FnOnce(&mut ratatui::Frame),
+) -> ratatui::buffer::Buffer {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+    terminal.draw(draw).expect("render test frame");
+    terminal.backend().buffer().clone()
+}
+
+pub fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+    let mut text = String::new();
+    for row in buffer.content().chunks(usize::from(buffer.area.width)) {
+        text.extend(row.iter().map(|cell| cell.symbol()));
+        text.push('\n');
+    }
+    text
+}
+
+pub fn assert_buffer_contains(buffer: &ratatui::buffer::Buffer, expected: &[&str]) {
+    let text = buffer_text(buffer);
+    for fragment in expected {
+        assert!(text.contains(fragment), "missing {fragment:?} in:\n{text}");
+    }
+}
+
 pub struct Response {
     status: u16,
     reason: &'static str,

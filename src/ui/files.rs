@@ -69,18 +69,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
 
             let is_selected = app.file_selected.contains(&i);
             let is_cursor = i == app.file_cursor;
-            let style = match (is_selected, is_cursor) {
-                (true, true) => Style::default()
-                    .bg(parse_color(&th.selected_cursor.bg))
-                    .fg(parse_color(&th.selected_cursor.fg)),
-                (true, false) => Style::default()
-                    .bg(parse_color(&th.selected.bg))
-                    .fg(parse_color(&th.selected.fg)),
-                (false, true) => Style::default()
-                    .bg(parse_color(&th.cursor.bg))
-                    .fg(parse_color(&th.cursor.fg)),
-                (false, false) => Style::default(),
-            };
+            let style = super::row_selection_style(th, is_selected, is_cursor).unwrap_or_default();
 
             Row::new(cells).style(style)
         })

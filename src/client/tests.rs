@@ -646,7 +646,7 @@ fn torrent_actions_emit_expected_rpc_payloads() {
         &json!({"ids": [9], "sequential_download": true})
     );
     client
-        .queue_move_refs("queue-move-top", &[TorrentRef::Id(9)], Some(0))
+        .torrent_action_refs("queue-move-top", &[TorrentRef::Id(9)], Some(0))
         .unwrap();
     let queue = server.request();
     assert_eq!(queue.method(), "queue-move-top");
@@ -988,7 +988,7 @@ fn numeric_refs_without_session_epoch_are_refused_before_any_request() {
         client.stop_refs(&refs, None),
         client.verify_refs(&refs, None),
         client.reannounce_refs(&refs, None),
-        client.queue_move_refs("queue-move-up", &refs, None),
+        client.torrent_action_refs("queue-move-up", &refs, None),
         client.set_sequential_refs(&refs, true, None),
         client.remove_refs(&refs, true),
         client.set_file_priorities_refs(&refs, &[(0, FilePriority::High)]),

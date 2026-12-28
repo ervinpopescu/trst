@@ -9,7 +9,7 @@
 | `src/main.rs` | Calls `trst::cli::run()` |
 | `src/cli.rs` | Argument parsing, config loading, client construction, App launch |
 | `src/app.rs` | `App` struct definition, entrypoint, and central state machine |
-| `src/app/` | Domain-specific operations refactored into traits (actions, filter, handlers, navigation, refresh) |
+| `src/app/` | Domain-specific operations organized into modules (actions, filter, handlers, navigation, refresh) |
 | `src/client.rs` | `TransmissionClient`: thin wrapper around the Transmission RPC over HTTP |
 | `src/protocol.rs` | Serde structs for the Transmission JSON-RPC protocol |
 | `src/config.rs` | TOML config loading/saving, keybind parsing, theme |
@@ -20,8 +20,8 @@
 
 ## Key Conventions
 
-- Feature additions go through the `Modal` enum in `app.rs` for overlays, or new `View` variants for full-screen panels. The `App` struct's behavior is divided into domain traits under `src/app/` (`AppActions`, `AppFilter`, `AppHandlers`, `AppNavigation`, `AppRefresh`).
-- Client methods call `self.rpc(method, args)` and return `Result<_, String>`. Error strings are surfaced via `AppActions::set_error` on the state machine.
+- Feature additions go through the `Modal` enum in `app.rs` for overlays, or new `View` variants for full-screen panels. The `App` struct's behavior is organized into inherent implementation blocks under `src/app/`.
+- Client methods call `self.rpc(method, args)` and return `Result<_, String>`. Error strings are surfaced via `App::set_error` on the state machine.
 - Background data refreshes use the `RefreshMsg` channel; avoid blocking the main event loop.
 - Path-completion helpers live in `util.rs`: `get_path_suggestions` / `autocomplete_path` for directory-only completion; `get_torrent_file_suggestions` / `autocomplete_torrent_path` for paths that include `.torrent` files.
 - When adding a torrent from a local `.torrent` file, read the bytes client-side and call `client.add_metainfo(&bytes, dir)` (sends base64 `metainfo`). For magnet links and HTTP URLs, call `client.add(url, dir)` (sends `filename`).

@@ -1,26 +1,12 @@
-#![allow(unused_imports)]
 use super::*;
 use crate::client::TransmissionClient;
 use crate::config::Config;
-use crate::protocol::{FileStats, FreeSpace, SessionStats, Torrent, TorrentFile, TrackerStats};
+use crate::protocol::{FileStats, Torrent, TorrentFile};
 use crate::test_support::{ScriptedServer, success};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::test_support::{app_for_server, make_app, make_key};
+use crossterm::event::{KeyCode, KeyModifiers};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Instant;
-
-fn make_key(
-    code: crossterm::event::KeyCode,
-    modifiers: crossterm::event::KeyModifiers,
-) -> crossterm::event::KeyEvent {
-    use crossterm::event::{KeyEventKind, KeyEventState};
-    crossterm::event::KeyEvent {
-        code,
-        modifiers,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::empty(),
-    }
-}
 
 #[test]
 fn test_delete_files_from_disk_blocked_on_remote() {
@@ -66,10 +52,7 @@ fn test_delete_files_from_disk_blocked_on_remote() {
 
 #[test]
 fn test_set_error_opens_auth_modal_on_401() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.set_error("HTTP 401 Unauthorized");
     assert!(matches!(app.modal, Some(Modal::Auth { .. })));
     assert!(app.last_error.is_none());
@@ -77,10 +60,7 @@ fn test_set_error_opens_auth_modal_on_401() {
 
 #[test]
 fn test_set_error_sets_last_error_for_non_401() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.set_error("connection refused");
     assert!(app.modal.is_none());
     assert_eq!(app.last_error.as_deref(), Some("connection refused"));
@@ -88,10 +68,7 @@ fn test_set_error_sets_last_error_for_non_401() {
 
 #[test]
 fn test_set_error_does_not_replace_open_auth_modal() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: "alice".into(),
         password: "secret".into(),
@@ -107,10 +84,7 @@ fn test_set_error_does_not_replace_open_auth_modal() {
 
 #[test]
 fn test_set_error_sets_error_since() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     assert!(app.error_since.is_none());
     app.set_error("something broke");
     assert!(app.error_since.is_some());
@@ -119,10 +93,7 @@ fn test_set_error_sets_error_since() {
 
 #[test]
 fn test_set_error_401_does_not_set_error_since() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.set_error("HTTP 401 Unauthorized");
     assert!(app.error_since.is_none());
     assert!(app.last_error.is_none());
@@ -130,10 +101,7 @@ fn test_set_error_401_does_not_set_error_since() {
 
 #[test]
 fn test_set_error_403_discards_pending_credentials() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.pending_credentials_save = Some(("alice".into(), "secret".into()));
 
     app.set_error("HTTP 403 Forbidden");
@@ -144,10 +112,7 @@ fn test_set_error_403_discards_pending_credentials() {
 
 #[test]
 fn test_tick_autoclear_clears_after_expiry() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.last_error = Some("stale error".into());
     app.dirty = false;
     // Simulate an error that occurred 11 seconds ago.
@@ -160,10 +125,7 @@ fn test_tick_autoclear_clears_after_expiry() {
 
 #[test]
 fn test_tick_autoclear_does_not_clear_recent_error() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.last_error = Some("fresh error".into());
     app.dirty = false;
     app.error_since = Some(Instant::now());
@@ -175,38 +137,12 @@ fn test_tick_autoclear_does_not_clear_recent_error() {
 
 #[test]
 fn test_tick_autoclear_noop_when_no_error() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.dirty = false;
     app.tick_autoclear();
     assert!(app.last_error.is_none());
     assert!(app.error_since.is_none());
     assert!(!app.dirty);
-}
-
-#[test]
-fn test_adjust_file_priority_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    app.detail_torrent = Some(Torrent {
-        id: 1,
-        hash_string: "a".repeat(40),
-        file_stats: vec![FileStats {
-            wanted: true,
-            priority: 0,
-            bytes_completed: 0,
-        }],
-        ..Default::default()
-    });
-    app.view = View::Files;
-    app.handle_files_key(make_key(KeyCode::Char('+'), KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
 }
 
 #[test]
@@ -317,13 +253,6 @@ fn test_complete_location_remote_cache_miss_then_hit() {
     let r2 = app.complete_location("/data/ac");
     assert_eq!(r1, Some("/data/archive/".to_string()));
     assert_eq!(r2, Some("/data/active/".to_string()));
-}
-
-fn app_for_server(server: &ScriptedServer) -> App {
-    App::new(
-        TransmissionClient::new(&server.url, None, Some(2)),
-        Config::default(),
-    )
 }
 
 fn local_app() -> App {

@@ -16,7 +16,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 
-use trst::app::{App, AppFilter, AppRefresh, SortColumn};
+use trst::app::{App, SortColumn};
 use trst::client::TransmissionClient;
 use trst::config::Config;
 use trst::protocol::{RpcEnvelope, TORRENT_LIST_FIELDS, Torrent, TorrentsArgs};

@@ -60,99 +60,58 @@ pub fn percent(ratio: f64) -> String {
 ///
 /// Used by the add-torrent modal to provide completion for local `.torrent` file paths.
 pub fn get_torrent_file_suggestions(input: &str) -> Vec<String> {
+    local_path_suggestions(input, true)
+}
+
+/// Tab-completes a partially typed path, including `.torrent` files.
+pub fn autocomplete_torrent_path(input: &str) -> Option<String> {
+    autocomplete_local_matches(input, &get_torrent_file_suggestions(input))
+}
+
+fn split_local_path(input: &str) -> (&std::path::Path, &str) {
+    use std::path::Path;
+
+    let path = Path::new(input);
+    if input.ends_with('/') {
+        (path, "")
+    } else {
+        (
+            path.parent().unwrap_or_else(|| Path::new(".")),
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default(),
+        )
+    }
+}
+
+fn local_path_suggestions(input: &str, include_torrents: bool) -> Vec<String> {
     if input.is_empty() {
         return vec![];
     }
 
-    let path = std::path::Path::new(input);
-    let (dir, file_prefix) = if input.ends_with('/') {
-        (path, "")
-    } else {
-        (
-            path.parent().unwrap_or_else(|| std::path::Path::new(".")),
-            path.file_name()
-                .unwrap_or_default()
-                .to_str()
-                .unwrap_or_default(),
-        )
-    };
-
-    let dir_str = if dir.as_os_str().is_empty() {
+    let (dir, prefix) = split_local_path(input);
+    let dir = if dir.as_os_str().is_empty() {
         "."
     } else {
         dir.to_str().unwrap_or(".")
     };
-
     let mut matches = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir_str) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             if let Ok(name) = entry.file_name().into_string()
-                && name.starts_with(file_prefix)
-                && name != file_prefix
+                && name.starts_with(prefix)
+                && name != prefix
                 && let Ok(file_type) = entry.file_type()
                 && (file_type.is_dir()
                     || file_type.is_symlink()
-                    || (file_type.is_file() && name.ends_with(".torrent")))
+                    || (include_torrents && file_type.is_file() && name.ends_with(".torrent")))
             {
                 matches.push(name);
             }
         }
     }
-    matches.sort();
+    matches.sort_unstable();
     matches
-}
-
-/// Tab-completes a partially typed path, including `.torrent` files as completion targets.
-///
-/// Like `autocomplete_path` but does not restrict to directories — `.torrent` files are also
-/// valid completions and do not receive a trailing slash.
-pub fn autocomplete_torrent_path(input: &str) -> Option<String> {
-    if input.is_empty() {
-        return None;
-    }
-
-    let path = std::path::Path::new(input);
-    let (dir, file_prefix) = if input.ends_with('/') {
-        (path, "")
-    } else {
-        (
-            path.parent().unwrap_or_else(|| std::path::Path::new(".")),
-            path.file_name()
-                .unwrap_or_default()
-                .to_str()
-                .unwrap_or_default(),
-        )
-    };
-
-    let matches = get_torrent_file_suggestions(input);
-
-    if matches.len() == 1 {
-        let completed_path = dir.join(&matches[0]);
-        let mut completed = completed_path.to_string_lossy().to_string();
-        // Append trailing slash for directories so the user can keep typing the next component.
-        if completed_path.is_dir() {
-            completed.push('/');
-        }
-        return Some(completed);
-    } else if matches.len() > 1 {
-        let mut common_prefix = matches[0].clone();
-        for m in &matches[1..] {
-            let mut new_prefix = String::new();
-            for (c1, c2) in common_prefix.chars().zip(m.chars()) {
-                if c1 == c2 {
-                    new_prefix.push(c1);
-                } else {
-                    break;
-                }
-            }
-            common_prefix = new_prefix;
-        }
-        if common_prefix.len() > file_prefix.len() {
-            return Some(dir.join(common_prefix).to_string_lossy().to_string());
-        }
-    }
-
-    None
 }
 
 /// Returns the parent directory of `input` with a trailing slash, used as the
@@ -181,44 +140,7 @@ pub fn location_parent_dir(input: &str) -> String {
 
 /// Returns a list of directory names that match the current input prefix.
 pub fn get_path_suggestions(input: &str) -> Vec<String> {
-    if input.is_empty() {
-        return vec![];
-    }
-
-    let path = std::path::Path::new(input);
-    let (dir, file_prefix) = if input.ends_with('/') {
-        (path, "")
-    } else {
-        (
-            path.parent().unwrap_or_else(|| std::path::Path::new(".")),
-            path.file_name()
-                .unwrap_or_default()
-                .to_str()
-                .unwrap_or_default(),
-        )
-    };
-
-    let dir_str = if dir.as_os_str().is_empty() {
-        "."
-    } else {
-        dir.to_str().unwrap_or(".")
-    };
-
-    let mut matches = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir_str) {
-        for entry in entries.flatten() {
-            if let Ok(name) = entry.file_name().into_string()
-                && name.starts_with(file_prefix)
-                && name != file_prefix
-                && let Ok(file_type) = entry.file_type()
-                && (file_type.is_dir() || file_type.is_symlink())
-            {
-                matches.push(name);
-            }
-        }
-    }
-    matches.sort();
-    matches
+    local_path_suggestions(input, false)
 }
 
 /// Lists immediate subdirectories of `dir` on `host` by running `find` over SSH.
@@ -326,11 +248,19 @@ fn list_remote_dirs_with_program(
 /// An exact match is excluded — only entries that extend beyond `input` are returned,
 /// which is what makes them useful as completions.
 pub fn get_remote_dir_suggestions(input: &str, known_dirs: &[String]) -> Vec<String> {
+    remote_dir_matches(input, known_dirs)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn remote_dir_matches<'a>(
+    input: &'a str,
+    known_dirs: &'a [String],
+) -> impl Iterator<Item = &'a str> {
     known_dirs
         .iter()
-        .filter(|d| d.starts_with(input) && d.as_str() != input)
-        .cloned()
-        .collect()
+        .map(String::as_str)
+        .filter(move |dir| dir.starts_with(input) && *dir != input)
 }
 
 /// Tab-completes a partially typed path against a set of known remote directory paths.
@@ -342,92 +272,68 @@ pub fn autocomplete_remote_path(input: &str, known_dirs: &[String]) -> Option<St
         return None;
     }
 
-    let matches: Vec<&str> = known_dirs
-        .iter()
-        .filter(|d| d.starts_with(input) && d.as_str() != input)
-        .map(String::as_str)
-        .collect();
-
-    if matches.len() == 1 {
-        let mut completed = matches[0].to_string();
-        if !completed.ends_with('/') {
-            completed.push('/');
-        }
-        return Some(completed);
-    } else if matches.len() > 1 {
-        let mut common_prefix = matches[0].to_string();
-        for m in &matches[1..] {
-            let new_prefix: String = common_prefix
-                .chars()
-                .zip(m.chars())
-                .take_while(|(a, b)| a == b)
-                .map(|(a, _)| a)
-                .collect();
-            common_prefix = new_prefix;
-        }
-        if common_prefix.len() > input.len() {
-            return Some(common_prefix);
-        }
+    let matches: Vec<_> = remote_dir_matches(input, known_dirs).collect();
+    if let [only] = matches.as_slice() {
+        return Some(with_trailing_slash((*only).to_owned()));
     }
+    extending_common_prefix(&matches, input.len()).map(str::to_owned)
+}
 
-    None
+fn with_trailing_slash(mut path: String) -> String {
+    if !path.ends_with('/') {
+        path.push('/');
+    }
+    path
+}
+
+fn extending_common_prefix<T: AsRef<str>>(matches: &[T], prefix_len: usize) -> Option<&str> {
+    let (first, rest) = matches.split_first()?;
+    let mut common = first.as_ref();
+    for candidate in rest {
+        let bytes = common
+            .chars()
+            .zip(candidate.as_ref().chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum();
+        common = &common[..bytes];
+    }
+    (common.len() > prefix_len).then_some(common)
 }
 
 /// Attempts to auto-complete a partially typed path by listing the directory contents.
 pub fn autocomplete_path(input: &str) -> Option<String> {
-    if input.is_empty() {
-        return None;
-    }
+    autocomplete_directory_matches(input, &get_path_suggestions(input))
+}
 
-    // If the input is itself an existing directory without a trailing slash,
-    // append one so the user can Tab again to list its contents.
+pub(crate) fn autocomplete_directory_matches(input: &str, matches: &[String]) -> Option<String> {
     if !input.ends_with('/') && std::path::Path::new(input).is_dir() {
-        return Some(format!("{}/", input));
+        return Some(with_trailing_slash(input.to_owned()));
     }
+    autocomplete_local_matches(input, matches)
+}
 
-    let path = std::path::Path::new(input);
-    let (dir, file_prefix) = if input.ends_with('/') {
-        (path, "")
-    } else {
-        (
-            path.parent().unwrap_or_else(|| std::path::Path::new(".")),
-            path.file_name()
-                .unwrap_or_default()
-                .to_str()
-                .unwrap_or_default(),
-        )
-    };
-
-    let matches = get_path_suggestions(input);
-
-    if matches.len() == 1 {
-        // If there's exactly one match, complete it.
-        let mut completed = dir.join(&matches[0]).to_string_lossy().to_string();
-        // If it's a directory, add a trailing slash for convenience.
-        if std::path::Path::new(&completed).is_dir() {
-            completed.push('/');
-        }
-        return Some(completed);
-    } else if matches.len() > 1 {
-        // Find the longest common prefix among multiple matches
-        let mut common_prefix = matches[0].clone();
-        for m in &matches[1..] {
-            let mut new_prefix = String::new();
-            for (c1, c2) in common_prefix.chars().zip(m.chars()) {
-                if c1 == c2 {
-                    new_prefix.push(c1);
-                } else {
-                    break;
-                }
-            }
-            common_prefix = new_prefix;
-        }
-        if common_prefix.len() > file_prefix.len() {
-            return Some(dir.join(common_prefix).to_string_lossy().to_string());
-        }
+fn autocomplete_local_matches(input: &str, matches: &[String]) -> Option<String> {
+    let (dir, prefix) = split_local_path(input);
+    if let [only] = matches {
+        let path = dir.join(only);
+        let completed = path.to_string_lossy().into_owned();
+        return Some(if path.is_dir() {
+            with_trailing_slash(completed)
+        } else {
+            completed
+        });
     }
-
-    None
+    extending_common_prefix(matches, prefix.len())
+        .map(|common| dir.join(common).to_string_lossy().into_owned())
 }
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn is_loopback_host(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(host) => host.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    }
+}

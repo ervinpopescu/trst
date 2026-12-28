@@ -248,11 +248,7 @@ fn should_warn_insecure_auth(url: &str, has_auth: bool) -> bool {
     if url.scheme() != "http" {
         return false;
     }
-    !url.host().is_some_and(|host| match host {
-        url::Host::Domain(host) => host.eq_ignore_ascii_case("localhost"),
-        url::Host::Ipv4(address) => address.is_loopback(),
-        url::Host::Ipv6(address) => address.is_loopback(),
-    })
+    !url.host().is_some_and(crate::util::is_loopback_host)
 }
 
 /// Runs the `trst` program with the arguments of this process.
