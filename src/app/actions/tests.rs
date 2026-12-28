@@ -56,6 +56,12 @@ fn test_delete_files_from_disk_blocked_on_remote() {
         err.contains("local"),
         "error message should mention 'local', got: {err}"
     );
+    let raised_at = app
+        .error_since
+        .expect("remote delete starts the error timer");
+    app.error_since = Some(raised_at - Duration::from_secs(10));
+    app.tick_autoclear();
+    assert!(app.last_error.is_none());
 }
 
 #[test]

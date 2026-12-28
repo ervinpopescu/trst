@@ -99,6 +99,8 @@ fn test_parse_color() {
     assert_eq!(parse_color("#123456"), Color::Rgb(0x12, 0x34, 0x56));
     assert_eq!(parse_color(""), Color::Reset);
     assert_eq!(parse_color("invalid"), Color::Reset);
+    assert_eq!(parse_color("#ééé"), Color::Reset);
+    assert_eq!(parse_color("#aééa"), Color::Reset);
 }
 
 #[test]
