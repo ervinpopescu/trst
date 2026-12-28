@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 import os
 import re
-import sys
 import shutil
-import requests
 import tomllib
 from pathlib import Path
+
+import requests
+
+
+def log(msg):
+    print(f"[Organizer] {msg}")
+
 
 # --- Configuration ---
 def get_api_key():
@@ -22,8 +27,8 @@ def get_api_key():
                 data = tomllib.load(f)
                 # Look for [media] tmdb_api_key
                 return data.get("media", {}).get("tmdb_api_key")
-        except Exception:
-            pass
+        except (OSError, ValueError, AttributeError) as error:
+            log(f"Warning: could not read trst media config: {error}")
 
     return None
 
@@ -38,9 +43,6 @@ SERIES_DIR = BASE_MEDIA_DIR / "series"
 # These are automatically set by Transmission when running the script.
 TORRENT_DIR = os.getenv("TR_TORRENT_DIR")
 TORRENT_NAME = os.getenv("TR_TORRENT_NAME")
-
-def log(msg):
-    print(f"[Organizer] {msg}")
 
 def parse_name(name):
     """Parses a string (torrent name or filename) to extract title, year, and SxxExx."""
@@ -98,7 +100,7 @@ def tmdb_lookup(media_type, title, year=None):
             "year": (best.get("release_date") or best.get("first_air_date") or "0000")[:4],
             "id": best.get("id")
         }
-    except Exception as e:
+    except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as e:
         log(f"TMDB Error: {e}")
         return None
 
@@ -162,7 +164,7 @@ def main():
                 log(f"Normalizing existing folder: {existing.name} -> {canon_folder_name}")
                 try:
                     shutil.move(str(existing), str(target_dir))
-                except Exception as e:
+                except OSError as e:
                     log(f"Failed to normalize folder: {e}")
             break
 
@@ -202,8 +204,8 @@ def main():
             dest_srt = final_dest_dir / f"{final_filename}{lang_ext}"
             try:
                 shutil.move(str(srt), str(dest_srt))
-            except:
-                pass
+            except OSError as error:
+                log(f"Warning: could not move subtitle {srt}: {error}")
 
     # Cleanup: Remove unneeded files and original source
     if source_path.exists():
