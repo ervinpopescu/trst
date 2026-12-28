@@ -203,7 +203,7 @@ impl AppActions for App {
 
     fn delete_files_from_disk(&mut self) {
         if !self.is_local_daemon() {
-            self.last_error = Some("delete from disk is only supported for local daemons".into());
+            self.set_error("delete from disk is only supported for local daemons");
             return;
         }
         let Some(torrent) = &self.detail_torrent else {

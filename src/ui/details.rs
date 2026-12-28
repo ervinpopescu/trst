@@ -121,7 +121,7 @@ fn format_timestamp(ts: i64) -> String {
 }
 
 fn days_to_ymd(days_since_epoch: i64) -> (i64, i64, i64) {
-    let z = days_since_epoch + 719468;
+    let z = i128::from(days_since_epoch) + 719468;
     let era = z.div_euclid(146097);
     let doe = z.rem_euclid(146097);
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
@@ -131,7 +131,7 @@ fn days_to_ymd(days_since_epoch: i64) -> (i64, i64, i64) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
+    (y as i64, m as i64, d as i64)
 }
 
 fn format_trackers(t: &crate::protocol::Torrent) -> String {

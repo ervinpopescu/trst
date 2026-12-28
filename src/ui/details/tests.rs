@@ -23,6 +23,9 @@ fn test_days_to_ymd() {
     assert_eq!(days_to_ymd(365), (1971, 1, 1));
     // day 19722 = 2023-12-31
     assert_eq!(days_to_ymd(19722), (2023, 12, 31));
+    assert_eq!(days_to_ymd(i64::MIN), (-25252734927764585, 6, 7));
+    assert_eq!(days_to_ymd(i64::MAX), (25252734927768524, 7, 27));
+    assert_eq!(format_timestamp(i64::MAX), "292277026596-12-04");
 }
 
 #[test]

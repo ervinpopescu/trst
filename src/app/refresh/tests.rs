@@ -225,6 +225,8 @@ fn test_drain_detail_ok_none_resets_to_torrent_list() {
 
     assert!(app.detail_torrent.is_none());
     assert_eq!(app.view, View::TorrentList);
+    assert_eq!(app.file_cursor, 0);
+    assert!(app.file_selected.is_empty());
 }
 
 #[test]
