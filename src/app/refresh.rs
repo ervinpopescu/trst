@@ -250,58 +250,41 @@ fn apply_detail(
     }
 }
 
-/// Trait for background data fetching and state synchronization with the Transmission daemon.
-pub trait AppRefresh {
+impl App {
     /// Synchronously fetches and updates the list of torrents.
     /// A successful response also persists credentials pending from the auth modal.
-    fn refresh_torrents(&mut self);
-
-    /// Synchronously fetches and updates details for the currently active detail torrent.
-    fn refresh_detail(&mut self);
-
-    /// Spawns a background thread to fetch torrent list, detail, or stats for the current tick.
-    fn trigger_refresh(&mut self);
-
-    /// Spawns a background thread to fetch a torrent list snapshot for event listening.
-    fn trigger_event_snapshot(&mut self);
-
-    /// Drains and applies pending background messages from the refresh channel.
-    /// Successful main torrent-list responses also persist credentials pending from the auth modal.
-    fn drain_results(&mut self);
-
-    /// Reloads rsync state files when the rsync view is active.
-    #[cfg(feature = "rsync")]
-    fn refresh_rsync(&mut self);
-}
-
-impl AppRefresh for App {
-    fn refresh_torrents(&mut self) {
+    pub fn refresh_torrents(&mut self) {
         let need_trackers = self.needs_tracker_data();
         let fields = torrent_list_fields(need_trackers);
         match self.client.get_torrents_with_epoch(fields) {
-            Ok((list, epoch)) => {
-                let allow_id_fallback = epoch == self.last_session_epoch;
-                replace_torrent_list(self, list, allow_id_fallback);
-                self.have_full_snapshot = true;
-                self.have_tracker_data = need_trackers;
-                self.last_session_epoch = epoch;
-                self.last_full_sync_at = Some(Instant::now());
-                self.dirty = true;
-                self.last_error = None;
-                self.error_since = None;
-                persist_pending_credentials(self);
-            }
-            Err(e) => {
-                if is_auth_error(&e) {
-                    self.pending_credentials_save = None;
-                }
-                self.set_error(e);
-                self.dirty = true;
-            }
+            Ok((list, epoch)) => self.accept_full_torrent_list(list, epoch, need_trackers),
+            Err(e) => self.record_torrent_refresh_error(e),
         }
     }
 
-    fn refresh_detail(&mut self) {
+    fn accept_full_torrent_list(&mut self, list: Vec<Torrent>, epoch: u64, has_trackers: bool) {
+        let allow_id_fallback = epoch == self.last_session_epoch;
+        replace_torrent_list(self, list, allow_id_fallback);
+        self.have_full_snapshot = true;
+        self.have_tracker_data = has_trackers;
+        self.last_session_epoch = epoch;
+        self.last_full_sync_at = Some(Instant::now());
+        self.dirty = true;
+        self.last_error = None;
+        self.error_since = None;
+        persist_pending_credentials(self);
+    }
+
+    fn record_torrent_refresh_error(&mut self, error: String) {
+        if is_auth_error(&error) {
+            self.pending_credentials_save = None;
+        }
+        self.set_error(error);
+        self.dirty = true;
+    }
+
+    /// Synchronously fetches and updates details for the currently active detail torrent.
+    pub fn refresh_detail(&mut self) {
         let Some(hash) = open_detail_hash(self) else {
             return;
         };
@@ -315,7 +298,7 @@ impl AppRefresh for App {
 
     /// Spawn a background thread to refresh data for the current tick.
     /// No-ops if a refresh is already in flight.
-    fn trigger_refresh(&mut self) {
+    pub fn trigger_refresh(&mut self) {
         if self.refresh_in_flight {
             return;
         }
@@ -390,7 +373,7 @@ impl AppRefresh for App {
     }
 
     /// Apply any pending results from the background refresh thread.
-    fn drain_results(&mut self) {
+    pub fn drain_results(&mut self) {
         while let Ok(msg) = self.refresh_rx.try_recv() {
             match msg {
                 RefreshMsg::Torrents {
@@ -406,16 +389,7 @@ impl AppRefresh for App {
                             self.have_full_snapshot = false;
                             continue;
                         }
-                        let allow_id_fallback = epoch == self.last_session_epoch;
-                        replace_torrent_list(self, list, allow_id_fallback);
-                        self.have_full_snapshot = true;
-                        self.have_tracker_data = has_trackers;
-                        self.last_session_epoch = epoch;
-                        self.last_full_sync_at = Some(Instant::now());
-                        self.dirty = true;
-                        self.last_error = None;
-                        self.error_since = None;
-                        persist_pending_credentials(self);
+                        self.accept_full_torrent_list(list, epoch, has_trackers);
                         if let Some(url) = self.pending_url_save.take() {
                             let mut cfg = crate::config::Config::load();
                             // Never rebind saved config credentials to another origin.
@@ -431,13 +405,7 @@ impl AppRefresh for App {
                             self.process_event_snapshot(&torrents);
                         }
                     }
-                    Err(e) => {
-                        if is_auth_error(&e) {
-                            self.pending_credentials_save = None;
-                        }
-                        self.set_error(e);
-                        self.dirty = true;
-                    }
+                    Err(e) => self.record_torrent_refresh_error(e),
                 },
                 RefreshMsg::TorrentsDelta {
                     result,
@@ -499,11 +467,7 @@ impl AppRefresh for App {
                         }
                     }
                 }
-                RefreshMsg::ActionComplete {
-                    hash,
-                    kind: _,
-                    result,
-                } => match result {
+                RefreshMsg::ActionComplete { hash, result } => match result {
                     Ok(progress) => {
                         self.event_scheduler.complete(&hash, true, progress);
                         self.start_ready_event_actions();
@@ -554,13 +518,15 @@ impl AppRefresh for App {
         }
     }
 
+    /// Reloads rsync state files when the rsync view is active.
     #[cfg(feature = "rsync")]
-    fn refresh_rsync(&mut self) {
+    pub fn refresh_rsync(&mut self) {
         self.rsync_state = crate::rsync::RsyncState::load();
         self.dirty = true;
     }
 
-    fn trigger_event_snapshot(&mut self) {
+    /// Spawns a background thread to fetch a torrent list snapshot for event listening.
+    pub fn trigger_event_snapshot(&mut self) {
         if self.event_snapshot_in_flight || !self.has_event_rules() {
             return;
         }

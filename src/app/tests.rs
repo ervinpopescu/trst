@@ -1,12 +1,8 @@
-#![allow(unused_imports)]
 use super::*;
 use crate::client::TransmissionClient;
 use crate::config::Config;
-use crate::protocol::{FreeSpace, SessionStats, Torrent, TrackerStats};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::Instant;
+use crate::protocol::Torrent;
+use crate::test_support::make_app;
 
 #[test]
 fn test_cursor_movement() {
@@ -46,10 +42,7 @@ fn test_is_safe_relative_path() {
 #[test]
 fn test_r_key_opens_rsync_view() {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     assert_eq!(app.view, View::TorrentList);
     app.handle_torrent_list_key(KeyEvent {
         code: KeyCode::Char('R'),
@@ -64,10 +57,7 @@ fn test_r_key_opens_rsync_view() {
 #[test]
 fn test_rsync_view_back_returns_to_list() {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Rsync;
     app.handle_rsync_key(KeyEvent {
         code: KeyCode::Esc,
@@ -125,10 +115,7 @@ fn test_is_local_daemon_remote_hostname() {
 
 #[test]
 fn test_sequential_predicate_uses_ids_not_positions() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![
         Torrent {
             id: 10,
@@ -465,10 +452,7 @@ proptest! {
 fn handle_event_marks_dirty_for_key_press_and_resize_only() {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.dirty = false;
 
     // Non-press key event and focus event must not trigger redraw.
@@ -502,10 +486,7 @@ fn draw_if_dirty_draws_once_and_skips_when_clean() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
 
     assert!(app.dirty);

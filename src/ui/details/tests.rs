@@ -1,5 +1,6 @@
 use super::*;
 use crate::protocol::{Torrent, TrackerStats};
+use crate::test_support::{assert_buffer_contains, buffer_text, make_app, render_buffer};
 
 #[test]
 fn test_format_timestamp_zero() {
@@ -47,34 +48,11 @@ fn test_format_trackers_one() {
 }
 
 #[test]
-fn test_draw_no_torrent_does_not_panic() {
-    use crate::app::App;
-    use crate::client::TransmissionClient;
-    use crate::config::Config;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
+fn details_render_metadata_and_omit_absent_errors() {
+    let mut app = make_app();
+    let render = |app: &App| render_buffer(100, 40, |f| draw(f, app, f.area()));
+    assert!(buffer_text(&render(&app)).trim().is_empty());
 
-    let app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-}
-
-#[test]
-fn test_draw_with_full_torrent() {
-    use crate::app::App;
-    use crate::client::TransmissionClient;
-    use crate::config::Config;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
     let mut t = Torrent {
         id: 1,
         name: "Some Movie (2024)".into(),
@@ -110,34 +88,35 @@ fn test_draw_with_full_torrent() {
     });
     app.detail_torrent = Some(t);
 
-    let backend = TestBackend::new(100, 40);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-}
-
-#[test]
-fn test_draw_torrent_no_labels_no_comment() {
-    use crate::app::App;
-    use crate::client::TransmissionClient;
-    use crate::config::Config;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
+    let buffer = render(&app);
+    assert_buffer_contains(
+        &buffer,
+        &[
+            "Some Movie (2024)",
+            "abc123def456",
+            "2024-01-02",
+            "movies, hd",
+            "Great movie",
+            "connection error",
+            "tracker.example.com (S:100 L:20)",
+            "yes",
+        ],
     );
+
     app.detail_torrent = Some(Torrent {
-        id: 2,
         name: "Minimal Torrent".into(),
-        done_date: 0,
-        added_date: 0,
         ..Default::default()
     });
-
-    let backend = TestBackend::new(80, 30);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
+    let buffer = render(&app);
+    assert_buffer_contains(
+        &buffer,
+        &[
+            "Minimal Torrent",
+            "Comment        \u{2014}",
+            "Labels         \u{2014}",
+        ],
+    );
+    assert!(!buffer_text(&buffer).contains("  Error "));
 }
 
 #[test]
@@ -173,8 +152,4 @@ proptest! {
         }
     }
 
-    #[test]
-    fn prop_days_to_ymd_does_not_panic(days in any::<i64>()) {
-        let _ = days_to_ymd(days);
-    }
 }

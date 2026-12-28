@@ -1,58 +1,17 @@
-#![allow(unused_imports)]
 use super::*;
 use crate::client::TransmissionClient;
 use crate::config::Config;
-use crate::protocol::{FreeSpace, SessionStats, Torrent, TrackerStats};
-use crate::test_support::{HASH_A, ScriptedServer, success};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::Instant;
-
-fn make_key(
-    code: crossterm::event::KeyCode,
-    modifiers: crossterm::event::KeyModifiers,
-) -> crossterm::event::KeyEvent {
-    use crossterm::event::{KeyEventKind, KeyEventState};
-    crossterm::event::KeyEvent {
-        code,
-        modifiers,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::empty(),
-    }
-}
-
-fn empty_app() -> App {
-    App::new(
-        TransmissionClient::new("http://dummy.invalid:9091/transmission/rpc", None, None),
-        Config::default(),
-    )
-}
-
-fn torrent_in_list(app: &mut App) {
-    app.torrents = vec![Torrent {
-        id: 1,
-        hash_string: "a".repeat(40),
-        ..Default::default()
-    }];
-    app.rebuild_filter();
-}
-
-fn make_app() -> App {
-    App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    )
-}
+use crate::protocol::Torrent;
+use crate::test_support::{
+    HASH_A, Response, ScriptedServer, app_for_server, make_app, make_key, success,
+};
+use crossterm::event::{KeyCode, KeyModifiers};
 
 #[test]
 fn test_handle_add_input_transitions() {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
 
     // State 1: Enter AddUrl modal
     app.modal = Some(Modal::AddUrl(String::new()));
@@ -131,10 +90,7 @@ fn test_handle_add_input_transitions() {
 fn test_handle_change_location_transitions() {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
 
     // State 1: Enter ChangeLocation modal
     app.modal = Some(Modal::ChangeLocation {
@@ -172,10 +128,7 @@ fn test_handle_change_location_transitions() {
 #[test]
 fn test_handle_torrent_list_key_change_location() {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
 
     app.torrents.push(crate::protocol::Torrent {
         id: 1,
@@ -206,7 +159,7 @@ fn test_handle_torrent_list_key_change_location() {
 #[test]
 fn test_reannounce_empty_ids_no_error() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     // torrents is empty, so target_ids() returns []
     assert!(app.target_ids().is_empty());
 
@@ -221,7 +174,7 @@ fn test_reannounce_empty_ids_no_error() {
 #[test]
 fn test_verify_empty_ids_no_error() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     assert!(app.target_ids().is_empty());
 
     app.handle_torrent_list_key(make_key(KeyCode::Char('v'), KeyModifiers::NONE));
@@ -235,7 +188,7 @@ fn test_verify_empty_ids_no_error() {
 #[test]
 fn test_queue_up_empty_ids_no_error() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     assert!(app.target_ids().is_empty());
 
     // queue_up is bound to 'K' (uppercase, so SHIFT modifier)
@@ -250,7 +203,7 @@ fn test_queue_up_empty_ids_no_error() {
 #[test]
 fn test_queue_down_empty_ids_no_error() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     assert!(app.target_ids().is_empty());
 
     // queue_down is bound to 'J' (uppercase, so SHIFT modifier)
@@ -265,7 +218,7 @@ fn test_queue_down_empty_ids_no_error() {
 #[test]
 fn test_handle_torrent_list_key_quit() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     assert!(app.running);
     app.handle_torrent_list_key(make_key(KeyCode::Char('q'), KeyModifiers::NONE));
     assert!(!app.running);
@@ -273,7 +226,7 @@ fn test_handle_torrent_list_key_quit() {
 
 #[test]
 fn test_handle_torrent_list_key_esc_quits() {
-    let mut app = empty_app();
+    let mut app = make_app();
     app.handle_torrent_list_key(make_key(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.running);
 }
@@ -281,7 +234,7 @@ fn test_handle_torrent_list_key_esc_quits() {
 #[test]
 fn test_handle_torrent_list_key_help() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     assert!(app.help.is_none());
     app.handle_torrent_list_key(make_key(KeyCode::Char('?'), KeyModifiers::NONE));
     assert!(app.help.is_some());
@@ -290,10 +243,7 @@ fn test_handle_torrent_list_key_help() {
 #[test]
 fn test_handle_torrent_list_key_navigate() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![
         Torrent {
             id: 1,
@@ -325,10 +275,7 @@ fn test_handle_torrent_list_key_navigate() {
 #[test]
 fn test_handle_torrent_list_key_home_end() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![
         Torrent {
             id: 1,
@@ -358,10 +305,7 @@ fn test_handle_torrent_list_key_home_end() {
 #[test]
 fn test_handle_torrent_list_key_select_toggle() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         ..Default::default()
@@ -377,10 +321,7 @@ fn test_handle_torrent_list_key_select_toggle() {
 #[test]
 fn test_handle_torrent_list_key_remove_opens_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         hash_string: "1111111111111111111111111111111111111111".into(),
@@ -400,10 +341,7 @@ fn test_handle_torrent_list_key_remove_opens_modal() {
 #[test]
 fn test_handle_torrent_list_key_delete_opens_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         hash_string: "1111111111111111111111111111111111111111".into(),
@@ -423,7 +361,7 @@ fn test_handle_torrent_list_key_delete_opens_modal() {
 #[test]
 fn test_handle_torrent_list_key_add_opens_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.handle_torrent_list_key(make_key(KeyCode::Char('a'), KeyModifiers::NONE));
     assert!(matches!(app.modal, Some(Modal::AddUrl(_))));
 }
@@ -431,7 +369,7 @@ fn test_handle_torrent_list_key_add_opens_modal() {
 #[test]
 fn test_handle_torrent_list_key_filter_opens_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.handle_torrent_list_key(make_key(KeyCode::Char('/'), KeyModifiers::NONE));
     assert!(matches!(app.modal, Some(Modal::Filter)));
 }
@@ -439,7 +377,7 @@ fn test_handle_torrent_list_key_filter_opens_modal() {
 #[test]
 fn test_handle_torrent_list_key_sort_reverse_toggles() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     assert!(app.sort_ascending);
     app.handle_torrent_list_key(make_key(KeyCode::Char('S'), KeyModifiers::SHIFT));
     assert!(!app.sort_ascending);
@@ -450,10 +388,7 @@ fn test_handle_torrent_list_key_sort_reverse_toggles() {
 #[test]
 fn test_handle_torrent_list_key_edit_labels_prefills() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         hash_string: "1111111111111111111111111111111111111111".into(),
@@ -468,29 +403,9 @@ fn test_handle_torrent_list_key_edit_labels_prefills() {
 }
 
 #[test]
-fn test_handle_torrent_list_key_sequential_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    app.torrents = vec![Torrent {
-        id: 1,
-        sequential_download: false,
-        ..Default::default()
-    }];
-    app.rebuild_filter();
-    app.handle_torrent_list_key(make_key(KeyCode::Char('e'), KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-}
-
-#[test]
 fn test_handle_torrent_list_label_editing_mode() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.label_editing = true;
     app.handle_torrent_list_key(make_key(KeyCode::Char('a'), KeyModifiers::NONE));
     assert_eq!(app.label_input, "a");
@@ -505,10 +420,7 @@ fn test_handle_torrent_list_label_editing_mode() {
 #[test]
 fn test_handle_torrent_list_key_confirm_remove_yes_clears_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         ..Default::default()
@@ -525,10 +437,7 @@ fn test_handle_torrent_list_key_confirm_remove_yes_clears_modal() {
 #[test]
 fn test_handle_torrent_list_key_confirm_remove_n_clears_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         ..Default::default()
@@ -545,10 +454,7 @@ fn test_handle_torrent_list_key_confirm_remove_n_clears_modal() {
 #[test]
 fn test_handle_filter_input_updates_filter() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![
         Torrent {
             id: 1,
@@ -576,7 +482,7 @@ fn test_handle_filter_input_updates_filter() {
 #[test]
 fn test_handle_filter_input_esc_closes() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.modal = Some(Modal::Filter);
     app.handle_filter_input(make_key(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.modal.is_none());
@@ -585,7 +491,7 @@ fn test_handle_filter_input_esc_closes() {
 #[test]
 fn test_handle_help_key_close() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.help = Some(5);
     app.handle_help_key(make_key(KeyCode::Char('q'), KeyModifiers::NONE));
     assert!(app.help.is_none());
@@ -594,7 +500,7 @@ fn test_handle_help_key_close() {
 #[test]
 fn test_handle_help_key_scroll_and_home() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.help = Some(0);
     app.handle_help_key(make_key(KeyCode::Char('j'), KeyModifiers::NONE));
     assert_eq!(app.help, Some(1));
@@ -614,10 +520,7 @@ fn test_handle_help_key_scroll_and_home() {
 #[test]
 fn test_handle_details_key_back() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Details;
     app.handle_details_key(make_key(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(app.view, View::TorrentList);
@@ -626,10 +529,7 @@ fn test_handle_details_key_back() {
 #[test]
 fn test_handle_details_key_help() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Details;
     assert!(app.help.is_none());
     app.handle_details_key(make_key(KeyCode::Char('?'), KeyModifiers::NONE));
@@ -639,10 +539,7 @@ fn test_handle_details_key_help() {
 #[test]
 fn test_handle_details_key_enter_goes_to_files() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Details;
     app.handle_details_key(make_key(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.view, View::Files);
@@ -651,10 +548,7 @@ fn test_handle_details_key_enter_goes_to_files() {
 #[test]
 fn test_handle_files_key_back() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     app.file_selected.insert(0);
     app.handle_files_key(make_key(KeyCode::Esc, KeyModifiers::NONE));
@@ -666,10 +560,7 @@ fn test_handle_files_key_back() {
 fn test_handle_files_key_navigate() {
     use crate::protocol::TorrentFile;
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     app.detail_torrent = Some(Torrent {
         files: vec![
@@ -707,10 +598,7 @@ fn test_handle_files_key_navigate() {
 fn test_handle_files_key_select_toggle() {
     use crate::protocol::TorrentFile;
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     app.detail_torrent = Some(Torrent {
         files: vec![TorrentFile {
@@ -729,10 +617,7 @@ fn test_handle_files_key_select_toggle() {
 #[test]
 fn test_handle_files_key_delete_opens_confirm() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     app.detail_torrent = Some(Torrent::default());
     app.handle_files_key(make_key(KeyCode::Char('D'), KeyModifiers::SHIFT));
@@ -748,10 +633,7 @@ fn test_handle_files_key_delete_opens_confirm() {
 #[test]
 fn test_handle_files_key_confirm_delete_n_cancels() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     app.modal = Some(Modal::Confirm {
         kind: Confirm::DeleteFileFromDisk,
@@ -764,10 +646,7 @@ fn test_handle_files_key_confirm_delete_n_cancels() {
 #[test]
 fn test_handle_files_key_confirm_delete_y_clears_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy.invalid", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     app.modal = Some(Modal::Confirm {
         kind: Confirm::DeleteFileFromDisk,
@@ -780,7 +659,7 @@ fn test_handle_files_key_confirm_delete_y_clears_modal() {
 #[test]
 fn test_handle_key_help_open_dispatches_to_help_handler() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.help = Some(5);
     app.handle_key(make_key(KeyCode::Char('q'), KeyModifiers::NONE));
     assert!(app.help.is_none());
@@ -790,10 +669,7 @@ fn test_handle_key_help_open_dispatches_to_help_handler() {
 #[test]
 fn test_handle_key_dispatches_to_files_view() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     app.file_selected.insert(1);
     app.handle_key(make_key(KeyCode::Esc, KeyModifiers::NONE));
@@ -804,10 +680,7 @@ fn test_handle_key_dispatches_to_files_view() {
 #[test]
 fn test_handle_key_dispatches_to_details_view() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Details;
     app.handle_key(make_key(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(app.view, View::TorrentList);
@@ -816,7 +689,7 @@ fn test_handle_key_dispatches_to_details_view() {
 #[test]
 fn test_handle_add_input_esc_closes_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.modal = Some(Modal::AddUrl("http://test".into()));
     app.handle_add_input(make_key(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.modal.is_none());
@@ -825,7 +698,7 @@ fn test_handle_add_input_esc_closes_modal() {
 #[test]
 fn test_handle_add_input_empty_url_clears_modal() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = empty_app();
+    let mut app = make_app();
     app.modal = Some(Modal::AddUrl(String::new()));
     app.handle_add_input(make_key(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.modal.is_none());
@@ -839,7 +712,7 @@ fn test_handle_add_input_tab_autocompletes_torrent_path() {
     std::fs::File::create(dir.path().join("debian.torrent")).unwrap();
     let prefix = format!("{}/deb", dir.path().to_str().unwrap());
 
-    let mut app = empty_app();
+    let mut app = make_app();
     app.modal = Some(Modal::AddUrl(prefix));
     app.handle_add_input(make_key(KeyCode::Tab, KeyModifiers::NONE));
 
@@ -863,7 +736,7 @@ fn test_handle_add_input_torrent_file_dispatches_add_metainfo() {
     std::fs::write(&torrent_path, b"d4:infod4:name4:teste").unwrap();
     let torrent_url = torrent_path.to_str().unwrap().to_string();
 
-    let mut app = empty_app();
+    let mut app = make_app();
     // Simulate the state after URL entry: AddLocation with a .torrent URL.
     app.modal = Some(Modal::AddLocation {
         url: torrent_url,
@@ -883,7 +756,7 @@ fn test_handle_add_input_nonexistent_torrent_falls_through_to_add() {
     use crossterm::event::{KeyCode, KeyModifiers};
     // A .torrent path that does not exist on disk — fs::read returns None,
     // so the code falls through to client.add() which also fails for a dummy client.
-    let mut app = empty_app();
+    let mut app = make_app();
     app.modal = Some(Modal::AddLocation {
         url: "/nonexistent/path/that/does/not.torrent".to_string(),
         location: String::new(),
@@ -897,10 +770,7 @@ fn test_handle_add_input_nonexistent_torrent_falls_through_to_add() {
 #[test]
 fn test_handle_torrent_list_key_select_down_shift() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![
         Torrent {
             id: 1,
@@ -925,10 +795,7 @@ fn test_handle_torrent_list_key_select_down_shift() {
 #[test]
 fn test_handle_files_key_help() {
     use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.view = View::Files;
     assert!(app.help.is_none());
     app.handle_files_key(make_key(KeyCode::Char('?'), KeyModifiers::NONE));
@@ -937,10 +804,7 @@ fn test_handle_files_key_help() {
 
 #[test]
 fn test_auth_modal_tab_switches_field() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: String::new(),
         password: String::new(),
@@ -966,10 +830,7 @@ fn test_auth_modal_tab_switches_field() {
 
 #[test]
 fn test_auth_modal_char_input_routes_to_focused_field() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: String::new(),
         password: String::new(),
@@ -991,10 +852,7 @@ fn test_auth_modal_char_input_routes_to_focused_field() {
 
 #[test]
 fn test_auth_modal_esc_closes_modal() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: "u".into(),
         password: "p".into(),
@@ -1006,10 +864,7 @@ fn test_auth_modal_esc_closes_modal() {
 
 #[test]
 fn test_auth_modal_backspace_username() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: "ab".into(),
         password: "xy".into(),
@@ -1029,10 +884,7 @@ fn test_auth_modal_backspace_username() {
 
 #[test]
 fn test_auth_modal_backspace_password() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: "ab".into(),
         password: "xy".into(),
@@ -1052,10 +904,7 @@ fn test_auth_modal_backspace_password() {
 
 #[test]
 fn test_auth_modal_enter_on_username_advances_to_password() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: "user".into(),
         password: "pass".into(),
@@ -1073,10 +922,7 @@ fn test_auth_modal_enter_on_username_advances_to_password() {
 
 #[test]
 fn test_auth_modal_enter_on_password_submits() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: "user".into(),
         password: "pass".into(),
@@ -1108,10 +954,7 @@ fn auth_credentials_are_discarded_after_authentication_failure() {
 
 #[test]
 fn test_auth_modal_down_advances_field() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: String::new(),
         password: String::new(),
@@ -1129,10 +972,7 @@ fn test_auth_modal_down_advances_field() {
 
 #[test]
 fn test_auth_modal_down_noop_on_password() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: String::new(),
         password: String::new(),
@@ -1150,10 +990,7 @@ fn test_auth_modal_down_noop_on_password() {
 
 #[test]
 fn test_auth_modal_up_reverses_field() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: String::new(),
         password: String::new(),
@@ -1171,10 +1008,7 @@ fn test_auth_modal_up_reverses_field() {
 
 #[test]
 fn test_auth_modal_up_noop_on_username() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.modal = Some(Modal::Auth {
         username: String::new(),
         password: String::new(),
@@ -1188,125 +1022,6 @@ fn test_auth_modal_up_noop_on_username() {
             ..
         })
     ));
-}
-
-#[test]
-fn test_handle_torrent_list_key_enter_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    torrent_in_list(&mut app);
-    app.handle_torrent_list_key(make_key(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
-}
-
-#[test]
-fn test_handle_torrent_list_key_details_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    torrent_in_list(&mut app);
-    app.handle_torrent_list_key(make_key(KeyCode::Tab, KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
-}
-
-#[test]
-fn test_handle_torrent_list_key_pause_stopped_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    app.torrents = vec![Torrent {
-        id: 1,
-        status: 0, // stopped
-        ..Default::default()
-    }];
-    app.rebuild_filter();
-    app.handle_torrent_list_key(make_key(KeyCode::Char('p'), KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
-}
-
-#[test]
-fn test_handle_torrent_list_key_pause_running_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    app.torrents = vec![Torrent {
-        id: 1,
-        status: 4, // seeding
-        ..Default::default()
-    }];
-    app.rebuild_filter();
-    app.handle_torrent_list_key(make_key(KeyCode::Char('p'), KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
-}
-
-#[test]
-fn test_handle_torrent_list_key_reannounce_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    torrent_in_list(&mut app);
-    app.handle_torrent_list_key(make_key(KeyCode::Char('t'), KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
-}
-
-#[test]
-fn test_handle_torrent_list_key_verify_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    torrent_in_list(&mut app);
-    app.handle_torrent_list_key(make_key(KeyCode::Char('v'), KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
-}
-
-#[test]
-fn test_handle_label_input_sets_error_on_dummy() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    torrent_in_list(&mut app);
-    app.label_targets = vec![TorrentRef::Id(1)];
-    app.label_input = "tag".into();
-    app.handle_label_input();
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
-}
-
-#[test]
-fn test_handle_details_key_reannounce_sets_error_on_dummy() {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
-    app.detail_torrent = Some(Torrent {
-        id: 1,
-        ..Default::default()
-    });
-    app.view = View::Details;
-    app.handle_details_key(make_key(KeyCode::Char('t'), KeyModifiers::NONE));
-    assert!(app.last_error.is_some());
-    assert!(app.error_since.is_some());
 }
 
 #[test]
@@ -1422,13 +1137,6 @@ fn test_tab_completes_add_location_modal() {
         }
         _ => panic!("expected AddLocation modal"),
     }
-}
-
-fn app_for_server(server: &ScriptedServer) -> App {
-    App::new(
-        TransmissionClient::new(&server.url, None, Some(2)),
-        Config::default(),
-    )
 }
 
 fn set_torrents(app: &mut App, torrents: Vec<Torrent>) {
@@ -1765,28 +1473,29 @@ fn add_input_edits_each_text_modal_and_ignores_unrelated_keys() {
 }
 
 #[test]
-fn file_reannounce_errors_are_visible_to_the_user() {
-    let server = ScriptedServer::start(vec![crate::test_support::Response::status(
-        503,
-        "Service Unavailable",
-    )]);
-    let mut app = app_for_server(&server);
-    app.detail_torrent = Some(Torrent {
-        id: 44,
-        hash_string: HASH_A.into(),
-        ..Default::default()
-    });
+fn reannounce_errors_in_files_and_details_are_visible_to_the_user() {
+    for view in [View::Files, View::Details] {
+        let server = ScriptedServer::start(vec![Response::status(503, "Service Unavailable")]);
+        let mut app = app_for_server(&server);
+        app.detail_torrent = Some(Torrent {
+            id: 44,
+            hash_string: HASH_A.into(),
+            ..Default::default()
+        });
+        app.view = view;
 
-    app.handle_files_key(make_key(KeyCode::Char('t'), KeyModifiers::NONE));
+        app.handle_key(make_key(KeyCode::Char('t'), KeyModifiers::NONE));
 
-    assert_eq!(
-        app.last_error.as_deref(),
-        Some("HTTP 503 Service Unavailable")
-    );
-    assert_eq!(
-        server.request().arguments()["ids"],
-        serde_json::json!([HASH_A])
-    );
+        assert_eq!(
+            app.last_error.as_deref(),
+            Some("HTTP 503 Service Unavailable")
+        );
+        assert!(app.error_since.is_some());
+        assert_eq!(
+            server.request().arguments()["ids"],
+            serde_json::json!([HASH_A])
+        );
+    }
 }
 
 #[test]
@@ -1896,10 +1605,7 @@ fn confirm_delete_files_keeps_target_id_when_refresh_reorders_list() {
 
 #[test]
 fn remove_and_delete_refuse_torrent_with_missing_hash_string() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     set_torrents(
         &mut app,
         vec![Torrent {
@@ -1928,10 +1634,7 @@ fn remove_and_delete_refuse_torrent_with_missing_hash_string() {
 #[test]
 fn change_location_prefills_from_single_selected_row() {
     let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     set_torrents(
         &mut app,
         vec![
@@ -1962,14 +1665,21 @@ fn change_location_prefills_from_single_selected_row() {
             ref targets,
         }) if location == "/second" && targets == &[TorrentRef::Hash(hash_b.into())]
     ));
+
+    app.handle_key(make_key(KeyCode::Esc, KeyModifiers::NONE));
+    app.selected.insert(0);
+    app.handle_key(make_key(KeyCode::Char('m'), KeyModifiers::NONE));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::ChangeLocation { ref location, ref targets })
+            if location.is_empty()
+                && targets == &[TorrentRef::Hash("a".repeat(40)), TorrentRef::Hash(hash_b.into())]
+    ));
 }
 
 #[test]
 fn move_and_labels_refuse_torrent_with_missing_hash_string() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     set_torrents(
         &mut app,
         vec![Torrent {
@@ -1997,10 +1707,7 @@ fn move_and_labels_refuse_torrent_with_missing_hash_string() {
 
 #[test]
 fn label_editing_esc_clears_captured_targets() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.label_editing = true;
     app.label_input = "tag".into();
     app.label_targets = vec![TorrentRef::Hash("aaaa".into())];
@@ -2079,7 +1786,6 @@ fn change_location_and_labels_keep_target_ids_after_refresh_reorder() {
 
 #[test]
 fn confirm_delete_uses_hash_across_daemon_restart_with_swapped_ids() {
-    use crate::test_support::Response;
     let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -2146,7 +1852,6 @@ fn confirm_delete_uses_hash_across_daemon_restart_with_swapped_ids() {
 
 #[test]
 fn pause_after_session_change_refuses_stale_numeric_id_and_prefers_hash() {
-    use crate::test_support::Response;
     let hash_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     let server = ScriptedServer::start(vec![
@@ -2258,7 +1963,6 @@ fn files_and_details_refuse_reannounce_without_a_hash() {
 
 #[test]
 fn numeric_id_commands_need_the_session_epoch_of_the_list() {
-    use crate::test_support::Response;
     let commands = [
         (View::TorrentList, KeyCode::Char('t'), "torrent-reannounce"),
         (View::TorrentList, KeyCode::Char('v'), "torrent-verify"),

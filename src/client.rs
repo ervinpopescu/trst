@@ -157,7 +157,7 @@ impl TransmissionClient {
         }
     }
 
-    /// Monotonic counter incremented when the daemon issues a new session ID after 409.
+    /// Counts session ID changes after the first ID is established.
     pub fn session_epoch(&self) -> u64 {
         self.session.lock().unwrap().epoch
     }
@@ -345,7 +345,7 @@ impl TransmissionClient {
         Ok(())
     }
 
-    fn torrent_action_refs(
+    pub(crate) fn torrent_action_refs(
         &self,
         method: &str,
         refs: &[TorrentRef],
@@ -401,14 +401,7 @@ impl TransmissionClient {
 
     /// Adds a torrent by magnet link, HTTP URL, or remote file path.
     pub fn add(&self, location: &str, download_dir: Option<&str>) -> Result<(), String> {
-        let mut args = json!({ "filename": location });
-        if let Some(dir) = download_dir
-            && let Some(obj) = args.as_object_mut()
-        {
-            obj.insert("download-dir".to_string(), json!(dir));
-        }
-        self.rpc("torrent-add", Some(args))?;
-        Ok(())
+        self.add_torrent("filename", location, download_dir)
     }
 
     /// Add a torrent from raw `.torrent` file bytes by base64-encoding them as `metainfo`.
@@ -417,13 +410,21 @@ impl TransmissionClient {
     /// `filename` is resolved by the daemon and the client's local path may not exist there.
     pub fn add_metainfo(&self, content: &[u8], download_dir: Option<&str>) -> Result<(), String> {
         let b64 = base64::engine::general_purpose::STANDARD.encode(content);
-        let mut args = json!({ "metainfo": b64 });
-        if let Some(dir) = download_dir
-            && let Some(obj) = args.as_object_mut()
-        {
-            obj.insert("download-dir".to_string(), json!(dir));
+        self.add_torrent("metainfo", &b64, download_dir)
+    }
+
+    fn add_torrent(
+        &self,
+        field: &str,
+        value: &str,
+        download_dir: Option<&str>,
+    ) -> Result<(), String> {
+        let mut args = serde_json::Map::new();
+        args.insert(field.to_owned(), json!(value));
+        if let Some(dir) = download_dir {
+            args.insert("download-dir".to_owned(), json!(dir));
         }
-        self.rpc("torrent-add", Some(args))?;
+        self.rpc("torrent-add", Some(Value::Object(args)))?;
         Ok(())
     }
 
@@ -492,16 +493,6 @@ impl TransmissionClient {
             "sequential_download": sequential,
         });
         self.mutate_refs("torrent-set", refs, args, expected_epoch)
-    }
-
-    /// Moves torrent refs up, down, to top, or to bottom in Transmission's download queue.
-    pub fn queue_move_refs(
-        &self,
-        method: &str,
-        refs: &[TorrentRef],
-        expected_epoch: Option<u64>,
-    ) -> Result<(), String> {
-        self.torrent_action_refs(method, refs, expected_epoch)
     }
 
     /// Sets labels on the specified torrents by stable `TorrentRef` (hash when known).

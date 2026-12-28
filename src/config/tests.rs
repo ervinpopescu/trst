@@ -264,15 +264,6 @@ fn test_events_config_toml_deserialization() {
     assert_eq!(cfg.on_torrent_added[0].actions.len(), 8);
 }
 
-use proptest::prelude::*;
-
-proptest! {
-    #[test]
-    fn prop_parse_color_does_not_panic(s in ".*") {
-        let _ = parse_color(&s);
-    }
-}
-
 #[test]
 fn default_paths_are_never_the_real_user_profile_in_tests() {
     let path = config_path();

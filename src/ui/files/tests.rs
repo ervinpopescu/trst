@@ -1,158 +1,77 @@
 use super::*;
-use crate::app::App;
-use crate::client::TransmissionClient;
-use crate::config::Config;
 use crate::protocol::{FileStats, Torrent, TorrentFile};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-
-fn make_app() -> App {
-    App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    )
-}
+use crate::test_support::{assert_buffer_contains, buffer_text, make_app, render_buffer};
 
 #[test]
-fn test_draw_no_detail_torrent_does_not_panic() {
-    let app = make_app();
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-}
-
-#[test]
-fn test_draw_with_files_all_priority_variants() {
+fn file_rows_show_priorities_progress_names_and_selection() {
     let mut app = make_app();
+    let render = |app: &App| render_buffer(120, 30, |f| draw(f, app, f.area()));
+    assert!(buffer_text(&render(&app)).trim().is_empty());
+
+    let cases = [
+        ("archive/high.bin", 1024, 512, true, 1),
+        ("archive/normal.bin", 2048, 2048, true, 0),
+        ("archive/low.bin", 512, 0, true, -1),
+        ("archive/skip.bin", 256, 0, false, 0),
+        ("other/empty.bin", 0, 0, true, 0),
+    ];
     app.detail_torrent = Some(Torrent {
-        id: 1,
-        name: "test-torrent".into(),
+        name: "archive".into(),
         sequential_download: true,
-        files: vec![
-            TorrentFile {
-                name: "test-torrent/high.bin".into(),
-                length: 1024,
-                bytes_completed: 512,
-            },
-            TorrentFile {
-                name: "test-torrent/normal.bin".into(),
-                length: 2048,
-                bytes_completed: 2048,
-            },
-            TorrentFile {
-                name: "test-torrent/low.bin".into(),
-                length: 512,
-                bytes_completed: 0,
-            },
-            TorrentFile {
-                name: "test-torrent/skip.bin".into(),
-                length: 256,
-                bytes_completed: 0,
-            },
-        ],
-        file_stats: vec![
-            FileStats {
-                wanted: true,
-                priority: 1,
-                bytes_completed: 512,
-            },
-            FileStats {
-                wanted: true,
-                priority: 0,
-                bytes_completed: 2048,
-            },
-            FileStats {
-                wanted: true,
-                priority: -1,
-                bytes_completed: 0,
-            },
-            FileStats {
-                wanted: false,
-                priority: 0,
-                bytes_completed: 0,
-            },
-        ],
+        files: cases
+            .iter()
+            .map(|&(name, length, bytes_completed, _, _)| TorrentFile {
+                name: name.into(),
+                length,
+                bytes_completed,
+            })
+            .collect(),
+        file_stats: cases
+            .iter()
+            .map(|&(_, _, bytes_completed, wanted, priority)| FileStats {
+                bytes_completed,
+                wanted,
+                priority,
+            })
+            .collect(),
         ..Default::default()
     });
     app.file_cursor = 1;
     app.file_selected.insert(0);
 
-    let backend = TestBackend::new(120, 30);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-}
+    let buffer = render(&app);
+    assert_buffer_contains(
+        &buffer,
+        &[
+            "[seq]",
+            "high.bin",
+            "normal.bin",
+            "low.bin",
+            "skip.bin",
+            "other/empty.bin",
+        ],
+    );
+    let text = buffer_text(&buffer);
+    assert!(!text.contains("archive/high.bin"));
+    for (line, (label, progress)) in text.lines().skip(2).zip([
+        ("high", "50.0%"),
+        ("normal", "100.0%"),
+        ("low", "0.0%"),
+        ("skip", "0.0%"),
+        ("normal", "100.0%"),
+    ]) {
+        assert!(line.starts_with(&format!("│{label}")), "{line}");
+        assert!(line.contains(progress), "{line}");
+    }
+    assert_eq!(buffer[(1, 2)].bg, parse_color(&app.theme.selected.bg));
+    assert_eq!(buffer[(1, 3)].bg, parse_color(&app.theme.cursor.bg));
 
-#[test]
-fn test_draw_selected_cursor_overlap() {
-    let mut app = make_app();
-    app.detail_torrent = Some(Torrent {
-        id: 2,
-        name: "overlap".into(),
-        files: vec![TorrentFile {
-            name: "overlap/file.mkv".into(),
-            length: 1_000_000,
-            bytes_completed: 500_000,
-        }],
-        file_stats: vec![FileStats {
-            wanted: true,
-            priority: 0,
-            bytes_completed: 500_000,
-        }],
-        ..Default::default()
-    });
     app.file_cursor = 0;
-    app.file_selected.insert(0);
-
-    let backend = TestBackend::new(80, 10);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-}
-
-#[test]
-fn test_draw_zero_length_file() {
-    let mut app = make_app();
-    app.detail_torrent = Some(Torrent {
-        id: 3,
-        name: "empty".into(),
-        files: vec![TorrentFile {
-            name: "empty/zero.bin".into(),
-            length: 0,
-            bytes_completed: 0,
-        }],
-        file_stats: vec![FileStats {
-            wanted: true,
-            priority: 0,
-            bytes_completed: 0,
-        }],
-        ..Default::default()
-    });
-
-    let backend = TestBackend::new(80, 10);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
-}
-
-#[test]
-fn test_draw_name_strip_prefix() {
-    let mut app = make_app();
-    // name that does NOT start with torrent name → display as-is
-    app.detail_torrent = Some(Torrent {
-        id: 4,
-        name: "my-torrent".into(),
-        files: vec![TorrentFile {
-            name: "other-torrent/file.bin".into(),
-            length: 100,
-            bytes_completed: 100,
-        }],
-        file_stats: vec![FileStats {
-            wanted: true,
-            priority: 0,
-            bytes_completed: 100,
-        }],
-        ..Default::default()
-    });
-
-    let backend = TestBackend::new(80, 10);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| draw(f, &app, f.area())).unwrap();
+    app.detail_torrent.as_mut().unwrap().sequential_download = false;
+    let buffer = render(&app);
+    assert_buffer_contains(&buffer, &["[no-seq]"]);
+    assert_eq!(
+        buffer[(1, 2)].bg,
+        parse_color(&app.theme.selected_cursor.bg)
+    );
 }

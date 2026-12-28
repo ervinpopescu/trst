@@ -1,16 +1,26 @@
 use super::*;
 use crate::protocol::Torrent;
 
-/// Trait for filtering and sorting torrent lists in the application view.
-pub trait AppFilter {
+impl App {
     /// Returns references to the torrents currently visible under active filter criteria.
-    fn filtered_torrents(&self) -> Vec<&Torrent>;
+    pub fn filtered_torrents(&self) -> Vec<&Torrent> {
+        self.filtered_indices
+            .iter()
+            .filter_map(|&i| self.torrents.get(i))
+            .collect()
+    }
 
     /// Returns the number of torrents currently visible without allocating.
-    fn filtered_len(&self) -> usize;
+    pub fn filtered_len(&self) -> usize {
+        self.filtered_indices.len()
+    }
 
     /// Returns the torrent at a visible index without allocating.
-    fn filtered_get(&self, visible_idx: usize) -> Option<&Torrent>;
+    pub fn filtered_get(&self, visible_idx: usize) -> Option<&Torrent> {
+        self.filtered_indices
+            .get(visible_idx)
+            .and_then(|&i| self.torrents.get(i))
+    }
 
     /// Rebuilds the list of filtered indices based on the active filter input text.
     ///
@@ -19,31 +29,7 @@ pub trait AppFilter {
     /// - `"tracker:<host>"` - filters by tracker domain/announce URL
     /// - `"label:<tag>"` - filters by label
     /// - Plain text - filters by case-insensitive torrent name substring
-    fn rebuild_filter(&mut self);
-
-    /// Sorts a slice of torrents according to the active sort column and direction.
-    fn sort_torrents(&self, list: &mut [Torrent]);
-}
-
-impl AppFilter for App {
-    fn filtered_torrents(&self) -> Vec<&Torrent> {
-        self.filtered_indices
-            .iter()
-            .filter_map(|&i| self.torrents.get(i))
-            .collect()
-    }
-
-    fn filtered_len(&self) -> usize {
-        self.filtered_indices.len()
-    }
-
-    fn filtered_get(&self, visible_idx: usize) -> Option<&Torrent> {
-        self.filtered_indices
-            .get(visible_idx)
-            .and_then(|&i| self.torrents.get(i))
-    }
-
-    fn rebuild_filter(&mut self) {
+    pub fn rebuild_filter(&mut self) {
         let raw = self.filter_input.trim().to_lowercase();
         self.filtered_indices = if raw.is_empty() {
             (0..self.torrents.len()).collect()
@@ -86,7 +72,8 @@ impl AppFilter for App {
         };
     }
 
-    fn sort_torrents(&self, list: &mut [Torrent]) {
+    /// Sorts a slice of torrents according to the active sort column and direction.
+    pub fn sort_torrents(&self, list: &mut [Torrent]) {
         let asc = self.sort_ascending;
         if self.sort_column == SortColumn::Name {
             list.sort_by_cached_key(|t| t.name.to_lowercase());

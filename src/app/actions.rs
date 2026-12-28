@@ -1,39 +1,9 @@
 use super::*;
-use crate::app::{AppNavigation, AppRefresh};
 use crate::protocol::FilePriority;
 use crate::util;
 use std::time::{Duration, Instant};
 
-/// Trait defining user actions, location completion, and file mutations on the application state.
-pub trait AppActions {
-    /// Tab-completes a location input, using SSH for remote daemons and the local filesystem for local ones.
-    /// Results are cached by parent directory so that repeated Tab presses in the same directory don't re-run SSH.
-    ///
-    /// In both cases, known torrent download directories are used as a fallback
-    /// when neither SSH nor the local filesystem produces a completion.
-    fn complete_location(&mut self, input: &str) -> Option<String>;
-
-    /// Clears any visible error message if the 10-second error display TTL has expired.
-    fn tick_autoclear(&mut self);
-
-    /// Sets the active error message and records the timestamp for auto-clearing.
-    /// Opens the auth modal for `HTTP 401 Unauthorized` and discards pending
-    /// credentials for HTTP 401 or 403 errors.
-    fn set_error(&mut self, e: impl Into<String>);
-
-    /// Adjusts priority (increase or decrease) for the selected or highlighted files in the active detail torrent.
-    fn adjust_file_priority(&mut self, increase: bool);
-
-    /// Toggles the wanted/unwanted download state for the selected or highlighted files in the active detail torrent.
-    fn toggle_file_wanted(&mut self);
-
-    /// Deletes selected or highlighted files directly from disk for local daemons.
-    /// On Unix, target ancestors below the canonical download directory are resolved
-    /// without following symlinks; this operation is unavailable on other platforms.
-    fn delete_files_from_disk(&mut self);
-}
-
-impl AppActions for App {
+impl App {
     /// Tab-completes a location input, using SSH for remote daemons and the local
     /// filesystem for local ones.  Results are cached by parent directory so that
     /// repeated Tab presses in the same directory don't re-run SSH.
@@ -41,18 +11,7 @@ impl AppActions for App {
     /// In both cases, known torrent download directories are used as a fallback
     /// when neither SSH nor the local filesystem produces a completion - this
     /// ensures Tab is useful even with an empty input or after an SSH failure.
-    fn complete_location(&mut self, input: &str) -> Option<String> {
-        // Pre-collect known torrent dirs for the fallback; used in both branches.
-        let known_dirs: Vec<String> = {
-            let mut seen = std::collections::HashSet::new();
-            self.torrents
-                .iter()
-                .filter(|t| !t.download_dir.is_empty())
-                .filter(|t| seen.insert(t.download_dir.clone()))
-                .map(|t| t.download_dir.clone())
-                .collect()
-        };
-
+    pub fn complete_location(&mut self, input: &str) -> Option<String> {
         match self.ssh_host() {
             Some(host) => {
                 let dir = util::location_parent_dir(input);
@@ -83,7 +42,7 @@ impl AppActions for App {
                 // unique prefix, the user simply needs to type more.
                 util::autocomplete_remote_path(input, &listing).or_else(|| {
                     if listing.is_empty() {
-                        util::autocomplete_remote_path(input, &known_dirs)
+                        util::autocomplete_remote_path(input, &self.known_download_dirs())
                     } else {
                         None
                     }
@@ -93,9 +52,9 @@ impl AppActions for App {
                 // Fall back to torrent dirs only when the filesystem has no
                 // candidates at all - not merely when they share no common prefix.
                 let fs_matches = util::get_path_suggestions(input);
-                util::autocomplete_path(input).or_else(|| {
+                util::autocomplete_directory_matches(input, &fs_matches).or_else(|| {
                     if fs_matches.is_empty() {
-                        util::autocomplete_remote_path(input, &known_dirs)
+                        util::autocomplete_remote_path(input, &self.known_download_dirs())
                     } else {
                         None
                     }
@@ -104,7 +63,19 @@ impl AppActions for App {
         }
     }
 
-    fn tick_autoclear(&mut self) {
+    pub(crate) fn known_download_dirs(&self) -> Vec<String> {
+        self.torrents
+            .iter()
+            .map(|t| t.download_dir.as_str())
+            .filter(|dir| !dir.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Clears any visible error message if the 10-second error display TTL has expired.
+    pub fn tick_autoclear(&mut self) {
         if self
             .error_since
             .map(|t| t.elapsed() >= Duration::from_secs(10))
@@ -118,7 +89,10 @@ impl AppActions for App {
         }
     }
 
-    fn set_error(&mut self, e: impl Into<String>) {
+    /// Sets the active error message and records the timestamp for auto-clearing.
+    /// Opens the auth modal for `HTTP 401 Unauthorized` and discards pending
+    /// credentials for HTTP 401 or 403 errors.
+    pub fn set_error(&mut self, e: impl Into<String>) {
         let e = e.into();
         if e.starts_with("HTTP 401") || e.starts_with("HTTP 403") {
             self.pending_credentials_save = None;
@@ -135,31 +109,47 @@ impl AppActions for App {
         }
     }
 
-    fn adjust_file_priority(&mut self, increase: bool) {
+    /// Adjusts priority for the selected or highlighted files.
+    pub fn adjust_file_priority(&mut self, increase: bool) {
+        self.update_file_priorities(|current| {
+            if increase {
+                current.next()
+            } else {
+                current.prev()
+            }
+        });
+    }
+
+    /// Toggles the wanted state for the selected or highlighted files.
+    pub fn toggle_file_wanted(&mut self) {
+        self.update_file_priorities(|current| {
+            if current == FilePriority::Unwanted {
+                FilePriority::Normal
+            } else {
+                FilePriority::Unwanted
+            }
+        });
+    }
+
+    fn update_file_priorities(&mut self, update: impl Fn(FilePriority) -> FilePriority) {
         let Some(torrent) = &self.detail_torrent else {
             return;
         };
         let target = TorrentRef::from_torrent(torrent);
-        let indices = self.file_target_indices();
-        let changes: Vec<(usize, FilePriority)> = indices
-            .iter()
-            .filter_map(|&i| {
-                torrent.file_stats.get(i).map(|stats| {
-                    let current = FilePriority::from_stats(stats);
-                    let next = if increase {
-                        current.next()
-                    } else {
-                        current.prev()
-                    };
-                    (i, next)
-                })
+        let changes: Vec<_> = self
+            .file_target_indices()
+            .into_iter()
+            .filter_map(|i| {
+                torrent
+                    .file_stats
+                    .get(i)
+                    .map(|stats| (i, update(FilePriority::from_stats(stats))))
             })
             .collect();
 
         if changes.is_empty() {
             return;
         }
-
         if let Err(e) = self.client.set_file_priorities_refs(&[target], &changes) {
             self.set_error(e);
             return;
@@ -168,40 +158,10 @@ impl AppActions for App {
         self.refresh_detail();
     }
 
-    fn toggle_file_wanted(&mut self) {
-        let Some(torrent) = &self.detail_torrent else {
-            return;
-        };
-        let target = TorrentRef::from_torrent(torrent);
-        let indices = self.file_target_indices();
-        let changes: Vec<(usize, FilePriority)> = indices
-            .iter()
-            .filter_map(|&i| {
-                torrent.file_stats.get(i).map(|stats| {
-                    let current = FilePriority::from_stats(stats);
-                    let toggled = if current == FilePriority::Unwanted {
-                        FilePriority::Normal
-                    } else {
-                        FilePriority::Unwanted
-                    };
-                    (i, toggled)
-                })
-            })
-            .collect();
-
-        if changes.is_empty() {
-            return;
-        }
-
-        if let Err(e) = self.client.set_file_priorities_refs(&[target], &changes) {
-            self.set_error(e);
-            return;
-        }
-        self.file_selected.clear();
-        self.refresh_detail();
-    }
-
-    fn delete_files_from_disk(&mut self) {
+    /// Deletes selected or highlighted files directly from disk for local daemons.
+    /// On Unix, target ancestors below the canonical download directory are resolved
+    /// without following symlinks; this operation is unavailable on other platforms.
+    pub fn delete_files_from_disk(&mut self) {
         if !self.is_local_daemon() {
             self.set_error("delete from disk is only supported for local daemons");
             return;

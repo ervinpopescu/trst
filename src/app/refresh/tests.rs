@@ -1,27 +1,9 @@
-#![allow(unused_imports)]
 use super::*;
-use crate::client::TransmissionClient;
-use crate::config::Config;
-use crate::protocol::{FreeSpace, SessionStats, Torrent, TrackerStats};
+use crate::protocol::{SessionStats, Torrent};
 use crate::test_support::{Response, ScriptedServer, success};
+use crate::test_support::{app_for_server, make_app};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Instant;
-
-fn make_app() -> App {
-    App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    )
-}
-
-fn app_for_server(server: &ScriptedServer) -> App {
-    App::new(
-        TransmissionClient::new(&server.url, None, Some(2)),
-        Config::default(),
-    )
-}
 
 #[test]
 fn refresh_detail_missing_torrent_clears_file_state() {
@@ -418,10 +400,7 @@ fn test_drain_multiple_messages_all_applied() {
 
 #[test]
 fn test_drain_results_401_opens_auth_modal() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.refresh_in_flight = true;
     app.refresh_tx
         .send(RefreshMsg::Torrents {
@@ -436,10 +415,7 @@ fn test_drain_results_401_opens_auth_modal() {
 
 #[test]
 fn test_drain_results_detail_401_opens_auth_modal() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.refresh_in_flight = true;
     app.pending_credentials_save = Some(("alice".into(), "secret".into()));
     app.refresh_tx
@@ -472,10 +448,7 @@ fn event_snapshot_auth_failure_discards_pending_credentials() {
 
 #[test]
 fn test_drain_results_success_clears_error_since() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.last_error = Some("prior error".into());
     app.error_since = Some(Instant::now());
     app.refresh_in_flight = true;
@@ -834,7 +807,6 @@ fn test_drain_results_action_complete_ok_and_err() {
     app.refresh_tx
         .send(RefreshMsg::ActionComplete {
             hash: format!("{:040x}", 10),
-            kind: crate::events::LifecycleEventKind::Added,
             result: Ok(crate::events::ActionProgress {
                 next_action: 1,
                 current_dir: None,
@@ -849,7 +821,6 @@ fn test_drain_results_action_complete_ok_and_err() {
     app.refresh_tx
         .send(RefreshMsg::ActionComplete {
             hash: format!("{:040x}", 20),
-            kind: crate::events::LifecycleEventKind::DownloadFinished,
             result: Err(crate::events::ActionFailure {
                 progress: crate::events::ActionProgress::default(),
                 kind: crate::events::ActionFailureKind::Retryable,
@@ -912,10 +883,7 @@ fn background_refresh_uses_recently_active_delta_after_full_snapshot() {
 
 #[test]
 fn empty_delta_and_unchanged_stats_keep_dirty_false() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         name: "alpha".into(),
@@ -955,10 +923,7 @@ fn empty_delta_and_unchanged_stats_keep_dirty_false() {
 
 #[test]
 fn stats_count_mismatch_and_delta_error_force_full_resync() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.torrents = vec![Torrent {
         id: 1,
         ..Default::default()
@@ -1022,10 +987,7 @@ fn trigger_refresh_forces_full_resync_after_gap_exceeds_threshold() {
 
 #[test]
 fn event_rule_helpers_detect_rules_and_tracker_filters() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     assert!(!app.has_event_rules());
     assert!(!app.has_tracker_event_rule());
 
@@ -1043,10 +1005,7 @@ fn event_rule_helpers_detect_rules_and_tracker_filters() {
 
 #[test]
 fn successful_delta_clears_previous_error_and_discovers_download_dir() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
     app.have_full_snapshot = true;
     app.last_session_epoch = app.client.session_epoch();
     app.last_error = Some("transient failure".into());

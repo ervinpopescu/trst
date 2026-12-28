@@ -1,44 +1,6 @@
 use super::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// Trait for handling keyboard events, periodic ticks, and modal inputs across TUI views.
-pub trait AppHandlers {
-    /// Handles top-level key events, routing to active modals, views, or global shortcuts.
-    fn handle_key(&mut self, key: KeyEvent);
-
-    /// Handles periodic timer tick events, triggering refresh threads and error timeouts.
-    fn handle_tick(&mut self);
-
-    /// Handles keyboard events when viewing the main torrent list.
-    fn handle_torrent_list_key(&mut self, key: KeyEvent);
-
-    /// Handles keyboard events when viewing torrent file details.
-    fn handle_files_key(&mut self, key: KeyEvent);
-
-    /// Handles keyboard events when viewing torrent general details.
-    fn handle_details_key(&mut self, key: KeyEvent);
-
-    /// Handles keyboard events when viewing the help overlay.
-    fn handle_help_key(&mut self, key: KeyEvent);
-
-    /// Handles keyboard events for URL, location, and path inputs in modals.
-    fn handle_add_input(&mut self, key: KeyEvent);
-
-    /// Handles keyboard events when typing filter text in the filter modal.
-    fn handle_filter_input(&mut self, key: KeyEvent);
-
-    /// Handles keyboard events when typing credentials in the authentication modal.
-    /// Credentials are persisted only after a successful authentication request.
-    fn handle_auth_input(&mut self, key: KeyEvent);
-
-    /// Handles submit/completion for editing torrent labels.
-    fn handle_label_input(&mut self);
-
-    /// Handles keyboard events when viewing the rsync panel.
-    #[cfg(feature = "rsync")]
-    fn handle_rsync_key(&mut self, key: KeyEvent);
-}
-
 impl App {
     /// The detail torrent can be older than the daemon session, so only its hash is safe.
     fn reannounce_detail(&mut self) {
@@ -52,10 +14,9 @@ impl App {
             self.set_error(e);
         }
     }
-}
 
-impl AppHandlers for App {
-    fn handle_tick(&mut self) {
+    /// Handles periodic timer tick events, triggering refresh threads and error timeouts.
+    pub fn handle_tick(&mut self) {
         if self.help.is_none() && !matches!(self.modal, Some(Modal::Auth { .. })) {
             self.trigger_refresh();
             let is_torrent_list = match self.view {
@@ -75,8 +36,9 @@ impl AppHandlers for App {
         self.tick_autoclear();
     }
 
+    /// Handles keyboard events when viewing the rsync panel.
     #[cfg(feature = "rsync")]
-    fn handle_rsync_key(&mut self, key: KeyEvent) {
+    pub fn handle_rsync_key(&mut self, key: KeyEvent) {
         let (code, mods) = (key.code, key.modifiers);
         let b = &self.bindings;
         if b.back.matches(code, mods) || b.quit.matches(code, mods) || code == KeyCode::Esc {
@@ -86,7 +48,8 @@ impl AppHandlers for App {
         }
     }
 
-    fn handle_torrent_list_key(&mut self, key: KeyEvent) {
+    /// Handles keyboard events when viewing the main torrent list.
+    pub fn handle_torrent_list_key(&mut self, key: KeyEvent) {
         match &self.modal {
             Some(Modal::Auth { .. }) => {
                 self.handle_auth_input(key);
@@ -149,47 +112,16 @@ impl AppHandlers for App {
             _ => {}
         }
 
-        let visible_len = self.filtered_torrents().len();
+        let visible_len = self.filtered_len();
         let (code, mods) = (key.code, key.modifiers);
         let b = &self.bindings;
-
-        let is_down = b.down.matches(code, mods) || code == KeyCode::Down;
-        let is_select_down = b.select_down.matches(code, mods)
-            || (code == KeyCode::Down && mods.contains(KeyModifiers::SHIFT));
-        let is_up = b.up.matches(code, mods) || code == KeyCode::Up;
-        let is_select_up = b.select_up.matches(code, mods)
-            || (code == KeyCode::Up && mods.contains(KeyModifiers::SHIFT));
 
         if b.quit.matches(code, mods) || code == KeyCode::Esc {
             self.running = false;
         } else if b.help.matches(code, mods) {
             self.help = Some(0);
-        } else if is_down || is_select_down {
-            Self::move_down(
-                &mut self.cursor,
-                &mut self.selected,
-                visible_len,
-                is_select_down,
-            );
-        } else if is_up || is_select_up {
-            Self::move_up(
-                &mut self.cursor,
-                &mut self.selected,
-                visible_len,
-                is_select_up,
-            );
-        } else if b.top.matches(code, mods) || code == KeyCode::Home {
-            self.cursor = 0;
-        } else if b.bottom.matches(code, mods) || code == KeyCode::End {
-            if visible_len > 0 {
-                self.cursor = visible_len - 1;
-            }
-        } else if b.select_toggle.matches(code, mods) {
-            if self.selected.contains(&self.cursor) {
-                self.selected.remove(&self.cursor);
-            } else {
-                self.selected.insert(self.cursor);
-            }
+        } else if navigate_selection(b, key, &mut self.cursor, &mut self.selected, visible_len) {
+            // The navigation key has already been handled.
         } else if b.enter.matches(code, mods) {
             if let Some(torrent) = fetch_detail_at_cursor(self) {
                 self.detail_generation = self.detail_generation.wrapping_add(1);
@@ -207,7 +139,7 @@ impl AppHandlers for App {
         } else if b.pause.matches(code, mods) {
             let mut stopped_refs: Vec<TorrentRef> = Vec::new();
             let mut running_refs: Vec<TorrentRef> = Vec::new();
-            for t in targeted_torrents(self) {
+            for t in self.targeted_torrents() {
                 let target = TorrentRef::from_torrent(t);
                 if t.is_stopped() {
                     stopped_refs.push(target);
@@ -249,18 +181,13 @@ impl AppHandlers for App {
                 self.set_error("cannot move torrent: missing hashString");
             } else if !targets.is_empty() {
                 // If only one torrent is selected, pre-fill its current location.
-                let mut initial_loc = String::new();
-                if targets.len() == 1
-                    && let Some(t) = self.filtered_get(self.cursor)
-                    && self.selected.is_empty()
-                {
-                    initial_loc = t.download_dir.clone();
-                } else if targets.len() == 1
-                    && let Some(&first_idx) = self.selected.first()
-                    && let Some(t) = self.filtered_get(first_idx)
-                {
-                    initial_loc = t.download_dir.clone();
-                }
+                let initial_loc = if targets.len() == 1 {
+                    self.filtered_get(self.selected.first().copied().unwrap_or(self.cursor))
+                        .map(|t| t.download_dir.clone())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 self.modal = Some(Modal::ChangeLocation {
                     location: initial_loc,
                     targets,
@@ -295,7 +222,7 @@ impl AppHandlers for App {
             if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.queue_move_refs(
+            if let Err(e) = self.client.torrent_action_refs(
                 "queue-move-up",
                 &targets,
                 Some(self.last_session_epoch),
@@ -307,7 +234,7 @@ impl AppHandlers for App {
             if targets.is_empty() {
                 return;
             }
-            if let Err(e) = self.client.queue_move_refs(
+            if let Err(e) = self.client.torrent_action_refs(
                 "queue-move-down",
                 &targets,
                 Some(self.last_session_epoch),
@@ -344,7 +271,7 @@ impl AppHandlers for App {
         } else if b.sequential.matches(code, mods) {
             let mut targets: Vec<TorrentRef> = Vec::new();
             let mut any_sequential = false;
-            for t in targeted_torrents(self) {
+            for t in self.targeted_torrents() {
                 any_sequential |= t.sequential_download;
                 targets.push(TorrentRef::from_torrent(t));
             }
@@ -366,7 +293,8 @@ impl AppHandlers for App {
         }
     }
 
-    fn handle_filter_input(&mut self, key: KeyEvent) {
+    /// Handles keyboard events when typing filter text in the filter modal.
+    pub fn handle_filter_input(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Enter | KeyCode::Esc => {
                 self.modal = None;
@@ -385,7 +313,8 @@ impl AppHandlers for App {
         }
     }
 
-    fn handle_add_input(&mut self, key: KeyEvent) {
+    /// Handles keyboard events for URL, location, and path inputs in modals.
+    pub fn handle_add_input(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Enter => match self.modal.take() {
                 Some(Modal::AddUrl(s)) => {
@@ -438,126 +367,64 @@ impl AppHandlers for App {
             KeyCode::Esc => {
                 self.modal = None;
             }
-            KeyCode::Backspace => match self.modal {
-                Some(Modal::AddUrl(ref mut s)) => {
-                    s.pop();
-                }
-                Some(Modal::AddLocation {
-                    ref mut location, ..
-                }) => {
-                    location.pop();
-                }
-                Some(Modal::ChangeLocation {
-                    ref mut location, ..
-                }) => {
-                    location.pop();
-                }
-                _ => {}
-            },
-            KeyCode::Char(c) => match self.modal {
-                Some(Modal::AddUrl(ref mut s)) => {
-                    s.push(c);
-                }
-                Some(Modal::AddLocation {
-                    ref mut location, ..
-                }) => {
-                    location.push(c);
-                }
-                Some(Modal::ChangeLocation {
-                    ref mut location, ..
-                }) => {
-                    location.push(c);
-                }
-                _ => {}
-            },
-            KeyCode::Tab => {
-                // For location modals, extract the current input first so we can call
-                // complete_location (which needs &mut self) without a borrow conflict.
-                let location_completion: Option<String> = if matches!(
-                    self.modal,
-                    Some(Modal::AddLocation { .. }) | Some(Modal::ChangeLocation { .. })
-                ) {
-                    let current = match &self.modal {
-                        Some(Modal::AddLocation { location, .. })
-                        | Some(Modal::ChangeLocation { location, .. }) => location.clone(),
-                        _ => unreachable!(),
-                    };
-                    self.complete_location(&current)
-                } else {
-                    None
-                };
-
-                match self.modal {
-                    Some(Modal::AddUrl(ref mut s)) => {
-                        if let Some(completed) = util::autocomplete_torrent_path(s) {
-                            *s = completed;
-                        }
-                    }
-                    Some(Modal::AddLocation {
-                        ref mut location, ..
+            KeyCode::Backspace | KeyCode::Char(_) => {
+                let input = match &mut self.modal {
+                    Some(Modal::AddUrl(input))
+                    | Some(Modal::AddLocation {
+                        location: input, ..
                     })
                     | Some(Modal::ChangeLocation {
-                        ref mut location, ..
-                    }) => {
-                        if let Some(completed) = location_completion {
-                            *location = completed;
-                        }
-                    }
-                    _ => {}
-                }
+                        location: input, ..
+                    }) => input,
+                    _ => return,
+                };
+                edit_text(input, key.code);
             }
+            KeyCode::Tab => match &mut self.modal {
+                Some(Modal::AddUrl(input)) => {
+                    if let Some(completed) = util::autocomplete_torrent_path(input) {
+                        *input = completed;
+                    }
+                }
+                Some(Modal::AddLocation { location, .. })
+                | Some(Modal::ChangeLocation { location, .. }) => {
+                    let current = location.clone();
+                    if let Some(completed) = self.complete_location(&current)
+                        && let Some(
+                            Modal::AddLocation { location, .. }
+                            | Modal::ChangeLocation { location, .. },
+                        ) = &mut self.modal
+                    {
+                        *location = completed;
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
 
-    fn handle_auth_input(&mut self, key: KeyEvent) {
+    /// Handles keyboard events when typing credentials in the authentication modal.
+    /// Credentials are persisted only after a successful authentication request.
+    pub fn handle_auth_input(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc => {
                 self.modal = None;
             }
-            KeyCode::Tab => {
-                if let Some(Modal::Auth {
-                    ref mut focused, ..
-                }) = self.modal
-                {
-                    *focused = match *focused {
-                        AuthField::Username => AuthField::Password,
-                        AuthField::Password => AuthField::Username,
+            KeyCode::Tab | KeyCode::Down | KeyCode::Up => {
+                if let Some(Modal::Auth { focused, .. }) = &mut self.modal {
+                    *focused = match (*focused, key.code) {
+                        (AuthField::Username, KeyCode::Tab | KeyCode::Down) => AuthField::Password,
+                        (AuthField::Password, KeyCode::Tab | KeyCode::Up) => AuthField::Username,
+                        (field, _) => field,
                     };
                 }
             }
-            KeyCode::Down => {
-                if let Some(Modal::Auth {
-                    ref mut focused, ..
-                }) = self.modal
+            KeyCode::Enter => {
+                if let Some(Modal::Auth { focused, .. }) = &mut self.modal
                     && *focused == AuthField::Username
                 {
                     *focused = AuthField::Password;
-                }
-            }
-            KeyCode::Up => {
-                if let Some(Modal::Auth {
-                    ref mut focused, ..
-                }) = self.modal
-                    && *focused == AuthField::Password
-                {
-                    *focused = AuthField::Username;
-                }
-            }
-            KeyCode::Enter => {
-                if matches!(
-                    self.modal,
-                    Some(Modal::Auth {
-                        focused: AuthField::Username,
-                        ..
-                    })
-                ) {
-                    if let Some(Modal::Auth {
-                        ref mut focused, ..
-                    }) = self.modal
-                    {
-                        *focused = AuthField::Password;
-                    }
                     return;
                 }
                 let (username, password) = match self.modal.take() {
@@ -570,41 +437,26 @@ impl AppHandlers for App {
                 self.pending_credentials_save = Some((username, password));
                 self.refresh_torrents();
             }
-            KeyCode::Backspace => {
+            KeyCode::Backspace | KeyCode::Char(_) => {
                 if let Some(Modal::Auth {
-                    ref mut username,
-                    ref mut password,
+                    username,
+                    password,
                     focused,
-                }) = self.modal
+                }) = &mut self.modal
                 {
-                    match focused {
-                        AuthField::Username => {
-                            username.pop();
-                        }
-                        AuthField::Password => {
-                            password.pop();
-                        }
-                    }
-                }
-            }
-            KeyCode::Char(c) => {
-                if let Some(Modal::Auth {
-                    ref mut username,
-                    ref mut password,
-                    focused,
-                }) = self.modal
-                {
-                    match focused {
-                        AuthField::Username => username.push(c),
-                        AuthField::Password => password.push(c),
-                    }
+                    let input = match focused {
+                        AuthField::Username => username,
+                        AuthField::Password => password,
+                    };
+                    edit_text(input, key.code);
                 }
             }
             _ => {}
         }
     }
 
-    fn handle_label_input(&mut self) {
+    /// Handles submit/completion for editing torrent labels.
+    pub fn handle_label_input(&mut self) {
         let targets = std::mem::take(&mut self.label_targets);
         if !targets.is_empty() {
             let labels: Vec<String> = self
@@ -623,7 +475,8 @@ impl AppHandlers for App {
         self.label_input.clear();
     }
 
-    fn handle_files_key(&mut self, key: KeyEvent) {
+    /// Handles keyboard events when viewing torrent file details.
+    pub fn handle_files_key(&mut self, key: KeyEvent) {
         if matches!(
             self.modal,
             Some(Modal::Confirm {
@@ -650,44 +503,19 @@ impl AppHandlers for App {
         let (code, mods) = (key.code, key.modifiers);
         let b = &self.bindings;
 
-        let is_down = b.down.matches(code, mods) || code == KeyCode::Down;
-        let is_select_down = b.select_down.matches(code, mods)
-            || (code == KeyCode::Down && mods.contains(KeyModifiers::SHIFT));
-        let is_up = b.up.matches(code, mods) || code == KeyCode::Up;
-        let is_select_up = b.select_up.matches(code, mods)
-            || (code == KeyCode::Up && mods.contains(KeyModifiers::SHIFT));
-
         if b.back.matches(code, mods) || b.quit.matches(code, mods) {
             self.view = View::TorrentList;
             self.file_selected.clear();
         } else if b.help.matches(code, mods) {
             self.help = Some(0);
-        } else if is_down || is_select_down {
-            Self::move_down(
-                &mut self.file_cursor,
-                &mut self.file_selected,
-                file_count,
-                is_select_down,
-            );
-        } else if is_up || is_select_up {
-            Self::move_up(
-                &mut self.file_cursor,
-                &mut self.file_selected,
-                file_count,
-                is_select_up,
-            );
-        } else if b.top.matches(code, mods) || code == KeyCode::Home {
-            self.file_cursor = 0;
-        } else if b.bottom.matches(code, mods) || code == KeyCode::End {
-            if file_count > 0 {
-                self.file_cursor = file_count - 1;
-            }
-        } else if b.select_toggle.matches(code, mods) {
-            if self.file_selected.contains(&self.file_cursor) {
-                self.file_selected.remove(&self.file_cursor);
-            } else {
-                self.file_selected.insert(self.file_cursor);
-            }
+        } else if navigate_selection(
+            b,
+            key,
+            &mut self.file_cursor,
+            &mut self.file_selected,
+            file_count,
+        ) {
+            // The navigation key has already been handled.
         } else if b.priority_up.matches(code, mods) {
             self.adjust_file_priority(true);
         } else if b.priority_down.matches(code, mods) {
@@ -704,7 +532,8 @@ impl AppHandlers for App {
         }
     }
 
-    fn handle_details_key(&mut self, key: KeyEvent) {
+    /// Handles keyboard events when viewing torrent general details.
+    pub fn handle_details_key(&mut self, key: KeyEvent) {
         let (code, mods) = (key.code, key.modifiers);
         let b = &self.bindings;
 
@@ -721,7 +550,8 @@ impl AppHandlers for App {
         }
     }
 
-    fn handle_help_key(&mut self, key: KeyEvent) {
+    /// Handles keyboard events when viewing the help overlay.
+    pub fn handle_help_key(&mut self, key: KeyEvent) {
         let (code, mods) = (key.code, key.modifiers);
         let b = &self.bindings;
         let close = b.quit.matches(code, mods)
@@ -749,7 +579,8 @@ impl AppHandlers for App {
         }
     }
 
-    fn handle_key(&mut self, key: KeyEvent) {
+    /// Handles top-level key events, routing to active modals, views, or global shortcuts.
+    pub fn handle_key(&mut self, key: KeyEvent) {
         if self.help.is_some() {
             self.handle_help_key(key);
             return;
@@ -764,15 +595,49 @@ impl AppHandlers for App {
     }
 }
 
-fn targeted_torrents(app: &App) -> Vec<&Torrent> {
-    if app.selected.is_empty() {
-        app.filtered_get(app.cursor).into_iter().collect()
-    } else {
-        app.selected
-            .iter()
-            .filter_map(|&i| app.filtered_get(i))
-            .collect()
+fn edit_text(input: &mut String, code: KeyCode) {
+    match code {
+        KeyCode::Backspace => {
+            input.pop();
+        }
+        KeyCode::Char(c) => input.push(c),
+        _ => {}
     }
+}
+
+fn navigate_selection(
+    b: &Bindings,
+    key: KeyEvent,
+    cursor: &mut usize,
+    selected: &mut BTreeSet<usize>,
+    len: usize,
+) -> bool {
+    let (code, mods) = (key.code, key.modifiers);
+    let is_down = b.down.matches(code, mods) || code == KeyCode::Down;
+    let is_select_down = b.select_down.matches(code, mods)
+        || (code == KeyCode::Down && mods.contains(KeyModifiers::SHIFT));
+    let is_up = b.up.matches(code, mods) || code == KeyCode::Up;
+    let is_select_up = b.select_up.matches(code, mods)
+        || (code == KeyCode::Up && mods.contains(KeyModifiers::SHIFT));
+
+    if is_down || is_select_down {
+        App::move_down(cursor, selected, len, is_select_down);
+    } else if is_up || is_select_up {
+        App::move_up(cursor, selected, len, is_select_up);
+    } else if b.top.matches(code, mods) || code == KeyCode::Home {
+        *cursor = 0;
+    } else if b.bottom.matches(code, mods) || code == KeyCode::End {
+        if len > 0 {
+            *cursor = len - 1;
+        }
+    } else if b.select_toggle.matches(code, mods) {
+        if !selected.remove(cursor) {
+            selected.insert(*cursor);
+        }
+    } else {
+        return false;
+    }
+    true
 }
 
 /// Fetches the torrent under the cursor by `hashString`; failures become the visible error.

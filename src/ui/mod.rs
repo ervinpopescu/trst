@@ -13,8 +13,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::*;
-use crate::config::parse_color;
-use crate::protocol::Torrent;
+use crate::config::{ThemeConfig, parse_color};
 use crate::util;
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -163,7 +162,27 @@ fn draw_confirm(f: &mut Frame, app: &App, confirm: Confirm, area: Rect) {
             )
         }
     };
-    draw_centered_popup(f, &msg, area);
+    draw_prompt(f, msg, area);
+}
+
+fn draw_prompt(f: &mut Frame, text: String, area: Rect) -> Rect {
+    let width = (text.width() as u16 + 4).min(area.width);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + area.height / 2;
+    let popup = Rect::new(x, y, width, 3);
+
+    f.render_widget(Clear, popup);
+    f.render_widget(
+        Paragraph::new(text)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .style(Style::default().fg(Color::Yellow)),
+            )
+            .alignment(ratatui::layout::Alignment::Center),
+        popup,
+    );
+    popup
 }
 
 pub(crate) fn truncate_input(input: &str, max_len: usize) -> String {
@@ -194,22 +213,7 @@ fn draw_input(
 
     let text = format!("{label} {display_input}█");
 
-    let width = (text.width() as u16 + 4).min(area.width);
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + area.height / 2;
-    let popup = Rect::new(x, y, width, 3);
-
-    f.render_widget(Clear, popup);
-    f.render_widget(
-        Paragraph::new(text)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .style(Style::default().fg(Color::Yellow)),
-            )
-            .alignment(ratatui::layout::Alignment::Center),
-        popup,
-    );
+    let popup = draw_prompt(f, text, area);
 
     if let Some(mut comps) = completions
         && !comps.is_empty()
@@ -225,7 +229,7 @@ fn draw_input(
 
         // Center the dropdown below the input box
         let comp_x = area.x + (area.width.saturating_sub(comp_width)) / 2;
-        let comp_popup = Rect::new(comp_x, y + 3, comp_width, comp_height);
+        let comp_popup = Rect::new(comp_x, popup.bottom(), comp_width, comp_height);
 
         f.render_widget(Clear, comp_popup);
         f.render_widget(
@@ -306,7 +310,7 @@ fn location_suggestions(input: &str, app: &App) -> Vec<String> {
         if !fs_suggestions.is_empty() {
             return fs_suggestions;
         }
-        return util::get_remote_dir_suggestions(input, &remote_download_dirs(&app.torrents));
+        return util::get_remote_dir_suggestions(input, &app.known_download_dirs());
     }
 
     if let Some((cached_dir, listing)) = &app.location_dir_cache {
@@ -320,10 +324,10 @@ fn location_suggestions(input: &str, app: &App) -> Vec<String> {
             // to the local filesystem — those paths belong to this machine, not the
             // remote host. Known torrent download dirs are still valid: the daemon
             // reported them, so they exist on the remote side.
-            return util::get_remote_dir_suggestions(input, &remote_download_dirs(&app.torrents));
+            return util::get_remote_dir_suggestions(input, &app.known_download_dirs());
         }
     }
-    let known = remote_download_dirs(&app.torrents);
+    let known = app.known_download_dirs();
     let torrent_suggestions = util::get_remote_dir_suggestions(input, &known);
     if !torrent_suggestions.is_empty() {
         return torrent_suggestions;
@@ -337,34 +341,16 @@ fn location_suggestions(input: &str, app: &App) -> Vec<String> {
         .collect()
 }
 
-/// Collects the unique, sorted download directories known to the remote daemon.
-fn remote_download_dirs(torrents: &[Torrent]) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut dirs: Vec<String> = torrents
-        .iter()
-        .filter(|t| !t.download_dir.is_empty())
-        .filter(|t| seen.insert(t.download_dir.clone()))
-        .map(|t| t.download_dir.clone())
-        .collect();
-    dirs.sort();
-    dirs
-}
-
-fn draw_centered_popup(f: &mut Frame, text: &str, area: Rect) {
-    let width = (text.width() as u16 + 4).min(area.width);
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + area.height / 2;
-    let popup = Rect::new(x, y, width, 3);
-
-    f.render_widget(Clear, popup);
-    f.render_widget(
-        Paragraph::new(text)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .style(Style::default().fg(Color::Yellow)),
-            )
-            .alignment(ratatui::layout::Alignment::Center),
-        popup,
-    );
+fn row_selection_style(theme: &ThemeConfig, selected: bool, cursor: bool) -> Option<Style> {
+    let colors = match (selected, cursor) {
+        (true, true) => &theme.selected_cursor,
+        (true, false) => &theme.selected,
+        (false, true) => &theme.cursor,
+        (false, false) => return None,
+    };
+    Some(
+        Style::default()
+            .bg(parse_color(&colors.bg))
+            .fg(parse_color(&colors.fg)),
+    )
 }

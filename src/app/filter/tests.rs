@@ -1,12 +1,6 @@
-#![allow(unused_imports)]
 use super::*;
-use crate::client::TransmissionClient;
-use crate::config::Config;
-use crate::protocol::{FreeSpace, SessionStats, Torrent, TrackerStats};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::Instant;
+use crate::protocol::{Torrent, TrackerStats};
+use crate::test_support::make_app;
 
 #[test]
 fn test_sort_column() {
@@ -37,10 +31,7 @@ fn test_sort_column_full_cycle() {
 
 #[test]
 fn test_filtering() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
 
     let t1 = Torrent {
         name: "ubuntu.iso".into(),
@@ -104,10 +95,7 @@ fn test_filtering() {
 
 #[test]
 fn test_sorting() {
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
 
     let t1 = Torrent {
         name: "B".into(),
@@ -203,10 +191,7 @@ fn test_sorting() {
 fn test_sort_clears_selection() {
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
-    let mut app = App::new(
-        TransmissionClient::new("http://dummy", None, None),
-        Config::default(),
-    );
+    let mut app = make_app();
 
     app.torrents = vec![
         Torrent {
@@ -280,10 +265,7 @@ proptest! {
         ),
         filter_str in ".*"
     ) {
-        let mut app = App::new(
-            TransmissionClient::new("http://dummy", None, None),
-            Config::default(),
-        );
+        let mut app = make_app();
         app.torrents = torrents;
         app.filter_input = filter_str;
         app.rebuild_filter();

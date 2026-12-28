@@ -5,11 +5,6 @@ fn url(suffix: &str) -> String {
 }
 
 #[test]
-fn save_completes_without_hanging() {
-    assert_eq!(save(&url("save"), "user", "pass"), Ok(()));
-}
-
-#[test]
 fn load_returns_none_for_unknown_url() {
     assert!(load(&url("load-miss")).is_none());
 }

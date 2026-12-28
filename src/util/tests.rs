@@ -125,6 +125,10 @@ fn test_autocomplete_path_single_match() {
     let completed = result.unwrap();
     assert!(completed.contains("only_match"));
     assert!(completed.ends_with('/'));
+    assert_eq!(
+        autocomplete_path(completed.trim_end_matches('/')),
+        Some(completed)
+    );
 }
 
 #[test]
@@ -421,6 +425,12 @@ fn test_autocomplete_remote_path_multiple_matches_extended_prefix() {
     // Both share "/srv/down" which extends beyond the input "/srv/d".
     let result = autocomplete_remote_path("/srv/d", &known);
     assert_eq!(result, Some("/srv/down".to_string()));
+
+    let dirs = ["/tmp/café".into(), "/tmp/cafè".into()];
+    assert_eq!(
+        autocomplete_remote_path("/tmp/ca", &dirs).as_deref(),
+        Some("/tmp/caf")
+    );
 }
 
 #[test]

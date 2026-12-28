@@ -434,7 +434,7 @@ fn resolve_auth_ignores_config_credentials_for_other_origins() {
 
 #[test]
 fn pending_url_save_leaves_other_origin_credentials_intact_across_relaunch() {
-    use crate::app::{App, AppRefresh};
+    use crate::app::App;
     use crate::client::TransmissionClient;
     use crate::test_support::{Response, ScriptedServer};
 
