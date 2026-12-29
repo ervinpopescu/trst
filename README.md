@@ -20,6 +20,16 @@ Currently, you can build `trst` from source using `cargo`:
 cargo install --path .
 ```
 
+### Nix
+
+With Nix flakes enabled, build, run, or enter the development shell from this repository:
+
+```bash
+nix build
+nix run -- --help
+nix develop
+```
+
 ## Usage
 
 Simply run `trst` from your terminal. By default, it will attempt to connect to a local Transmission daemon at `http://localhost:9091/transmission/rpc`.
