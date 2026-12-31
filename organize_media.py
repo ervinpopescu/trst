@@ -117,6 +117,16 @@ def main():
         log("Environment variables TR_TORRENT_DIR and TR_TORRENT_NAME not found. Run this from Transmission.")
         return
 
+    if (
+        "\0" in TORRENT_NAME
+        or TORRENT_NAME in (".", "..")
+        or "/" in TORRENT_NAME
+        or "\\" in TORRENT_NAME
+        or Path(TORRENT_NAME).parts != (TORRENT_NAME,)
+    ):
+        log(f"Invalid TR_TORRENT_NAME (must be a single path component): {TORRENT_NAME!r}")
+        return
+
     source_path = Path(TORRENT_DIR) / TORRENT_NAME
     if not source_path.exists():
         log(f"Source not found: {source_path}")
