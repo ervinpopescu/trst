@@ -152,7 +152,13 @@ pub trait ActionBackend: Send + Sync {
     ) -> Result<(), String>;
     fn set_labels(&self, hash: &str, labels: &[String]) -> Result<(), String>;
     fn set_location(&self, hash: &str, path: &str) -> Result<(), String>;
-    fn run_command(&self, command: &str, args: &[String]) -> Result<(), String>;
+    fn run_command(
+        &self,
+        command: &str,
+        args: &[String],
+        torrent_dir: &str,
+        torrent_name: &str,
+    ) -> Result<(), String>;
     fn stop(&self, hash: &str) -> Result<(), String>;
     fn start(&self, hash: &str) -> Result<(), String>;
     fn remove(&self, hash: &str, delete_local_data: bool) -> Result<(), String>;
@@ -298,7 +304,7 @@ pub fn execute_compiled_actions_resumable(
                     .iter()
                     .map(|arg| substitute_torrent_vars(arg, &vars, &current_dir))
                     .collect::<Vec<_>>();
-                backend.run_command(command, &args)
+                backend.run_command(command, &args, &current_dir, &vars.name)
             }
             CompiledAction::Stop => backend.stop(hash),
             CompiledAction::Start => backend.start(hash),
@@ -530,9 +536,17 @@ impl ActionBackend for TransmissionClient {
         TransmissionClient::set_location_refs(self, &[target], path, true)
     }
 
-    fn run_command(&self, command: &str, args: &[String]) -> Result<(), String> {
+    fn run_command(
+        &self,
+        command: &str,
+        args: &[String],
+        torrent_dir: &str,
+        torrent_name: &str,
+    ) -> Result<(), String> {
         let status = std::process::Command::new(command)
             .args(args)
+            .env("TR_TORRENT_DIR", torrent_dir)
+            .env("TR_TORRENT_NAME", torrent_name)
             .status()
             .map_err(|e| format!("failed to run command {command:?}: {e}"))?;
         if status.success() {

@@ -61,7 +61,13 @@ impl ActionBackend for FakeActionBackend {
         self.record(format!("location:{hash}:{path}"))
     }
 
-    fn run_command(&self, command: &str, args: &[String]) -> Result<(), String> {
+    fn run_command(
+        &self,
+        command: &str,
+        args: &[String],
+        _torrent_dir: &str,
+        _torrent_name: &str,
+    ) -> Result<(), String> {
         self.record(format!("command:{command}:{}", args.join(",")))
     }
 
@@ -547,9 +553,9 @@ fn test_transmission_client_action_backend_impl() {
     assert!(ActionBackend::remove(&client, "", true).is_err());
     assert!(ActionBackend::get_detail(&client, "").is_err());
 
-    assert!(ActionBackend::run_command(&client, "echo", &["hello".into()]).is_ok());
-    assert!(ActionBackend::run_command(&client, "nonexistent_cmd_xyz_123", &[]).is_err());
-    assert!(ActionBackend::run_command(&client, "false", &[]).is_err());
+    assert!(ActionBackend::run_command(&client, "echo", &["hello".into()], "", "").is_ok());
+    assert!(ActionBackend::run_command(&client, "nonexistent_cmd_xyz_123", &[], "", "").is_err());
+    assert!(ActionBackend::run_command(&client, "false", &[], "", "").is_err());
 }
 
 #[test]
@@ -683,8 +689,10 @@ fn test_events_coverage_completion() {
     use crate::test_support::ScriptedServer;
     let server = ScriptedServer::start(vec![]);
     let client = TransmissionClient::new(&server.url, None, None);
-    assert!(ActionBackend::run_command(&client, "nonexistent_command_xyz_999", &[]).is_err());
-    assert!(ActionBackend::run_command(&client, "false", &[]).is_err());
+    assert!(
+        ActionBackend::run_command(&client, "nonexistent_command_xyz_999", &[], "", "").is_err()
+    );
+    assert!(ActionBackend::run_command(&client, "false", &[], "", "").is_err());
 }
 
 #[test]
@@ -1348,4 +1356,105 @@ fn execute_uses_the_current_id_but_the_name_that_the_rule_matched() {
         backend.calls()[1],
         format!("command:notify:99,{HASH_A},torrent-7")
     );
+}
+
+#[test]
+fn execute_sets_transmission_dir_and_name_env_vars() {
+    use crate::test_support::{HASH_A, Response, ScriptedServer};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let incoming = tmp.path().join("incoming");
+    let moved = tmp.path().join("moved");
+    let dest = tmp.path().join("organized.mkv");
+    std::fs::create_dir_all(&moved).expect("create moved dir");
+    let matched_name = "Example.Movie.2026.mkv";
+    let src = moved.join(matched_name);
+    std::fs::write(&src, b"video").expect("write source file");
+
+    let server = ScriptedServer::start(vec![
+        Response::json(serde_json::json!({
+            "result": "success",
+            "arguments": {
+                "torrents": [{
+                    "id": 7,
+                    "hashString": HASH_A,
+                    "name": "renamed-after-match.mkv",
+                    "downloadDir": incoming.to_string_lossy(),
+                    "labels": []
+                }]
+            }
+        })),
+        Response::json(serde_json::json!({"result": "success", "arguments": {}})),
+    ]);
+    let client = TransmissionClient::new(&server.url, None, None);
+    let torrent = Torrent {
+        name: matched_name.into(),
+        ..torrent_with_hash(7, HASH_A, 6, 1.0)
+    };
+    let actions = [
+        CompiledAction::SetLocation {
+            path: moved.to_string_lossy().into_owned(),
+        },
+        CompiledAction::Execute {
+            command: "sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"mv "$TR_TORRENT_DIR/$TR_TORRENT_NAME" "$1""#.into(),
+                "sh".into(),
+                dest.to_string_lossy().into_owned(),
+            ],
+        },
+    ];
+
+    execute_compiled_actions(&client, &torrent, &actions).expect("execute hook");
+
+    assert!(!src.exists(), "source file should be moved");
+    assert_eq!(std::fs::read(&dest).expect("read dest"), b"video");
+}
+
+#[test]
+fn execute_without_set_location_uses_download_dir_with_spaces_and_quotes() {
+    use crate::test_support::{HASH_A, Response, ScriptedServer};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let download_dir = tmp.path().join("my 'quoted' \"downloads\" dir");
+    let stale_dir = tmp.path().join("stale dir");
+    let dest = tmp.path().join("organized 'out'.mkv");
+    std::fs::create_dir_all(&download_dir).expect("create download dir");
+    let matched_name = "My 'Quoted' \"Movie\" 2026.mkv";
+    let src = download_dir.join(matched_name);
+    std::fs::write(&src, b"video").expect("write source file");
+
+    let server = ScriptedServer::start(vec![Response::json(serde_json::json!({
+        "result": "success",
+        "arguments": {
+            "torrents": [{
+                "id": 7,
+                "hashString": HASH_A,
+                "name": "renamed-after-match.mkv",
+                "downloadDir": download_dir.to_string_lossy(),
+                "labels": []
+            }]
+        }
+    }))]);
+    let client = TransmissionClient::new(&server.url, None, None);
+    let torrent = Torrent {
+        name: matched_name.into(),
+        download_dir: stale_dir.to_string_lossy().into_owned(),
+        ..torrent_with_hash(7, HASH_A, 6, 1.0)
+    };
+    let actions = [CompiledAction::Execute {
+        command: "sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"mv "$TR_TORRENT_DIR/$TR_TORRENT_NAME" "$1""#.into(),
+            "sh".into(),
+            dest.to_string_lossy().into_owned(),
+        ],
+    }];
+
+    execute_compiled_actions(&client, &torrent, &actions).expect("execute hook");
+
+    assert!(!src.exists(), "source file should be moved");
+    assert_eq!(std::fs::read(&dest).expect("read dest"), b"video");
 }
